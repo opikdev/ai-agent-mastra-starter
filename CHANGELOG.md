@@ -46,6 +46,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Every `/v1` response is `Cache-Control: no-store`, and every response but `/docs` has `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
 - The `Bearer` scheme matches case-insensitively, with any number of spaces before the token.
 - A failed guardrail call no longer reaches the console with the user's message in its error.
+- Updated `cross-spawn`, `ws`, `hono`, and `vite` in the lockfile, which fixes their high and critical advisories. `cross-spawn` and `ws` come with `@mastra/core`, so they're in the image.
 
 ### Fixed
 
