@@ -41,7 +41,7 @@
     "@opentelemetry/instrumentation-pg": "^0.78.0",
     "@opentelemetry/sdk-node": "^0.301.1",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.17",
+    "hono": "^4.13.28",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "swagger-ui-dist": "5.34.1",
