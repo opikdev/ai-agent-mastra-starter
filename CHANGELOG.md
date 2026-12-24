@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- The weekly Security workflow scans the latest released image, and fails on high or critical vulnerabilities that have a fix. Update the base image and release again to clear it.
 - The README explains how to start a project with `pik new` or GitHub's **Use this template**. `pik new` removes that section from the project it creates.
 - [docs/notes-api.md](docs/notes-api.md) documents the contract the agent needs from the notes API: endpoints, fields, auth, errors, and timeouts.
 - Each run reserves `AGENT_RUN_TOKEN_LIMIT` tokens, 100,000 by default, of its user's daily budget before it streams, and stops before a step that could pass it. The limit caps the whole run, across its approvals, and the run row records `spent_tokens`. See [decision 008](docs/decisions/008-reserve-run-tokens-before-streaming.md).
