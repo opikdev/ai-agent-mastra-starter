@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 
 - The weekly Security workflow scans the latest released image, and fails on high or critical vulnerabilities that have a fix. Update the base image and release again to clear it.
