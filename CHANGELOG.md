@@ -47,6 +47,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The `Bearer` scheme matches case-insensitively, with any number of spaces before the token.
 - A failed guardrail call no longer reaches the console with the user's message in its error.
 - Updated `cross-spawn`, `ws`, `hono`, and `vite` in the lockfile, which fixes their high and critical advisories. `cross-spawn` and `ws` come with `@mastra/core`, so they're in the image.
+- The image uses a newer Node 26 base and upgrades its Alpine packages, which fixes 13 high-severity findings in BusyBox and OpenSSL.
 
 ### Fixed
 
