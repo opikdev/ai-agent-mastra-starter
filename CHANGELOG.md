@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 This release makes the starter smaller and easier to run. It changes the API, the settings, and the database.
 
 ### Added
