@@ -3,6 +3,7 @@ import { PromptInjectionDetector, UnicodeNormalizer } from '@mastra/core/process
 import { Memory } from '@mastra/memory';
 import { agentContextSchema, promptCaching } from './context.ts';
 import { monitoredGuardrailModel } from './guardrail-usage.ts';
+import { DropPastReasoning } from './history.ts';
 import { notesTools } from './tools.ts';
 
 export const agentId = 'notes-assistant';
@@ -19,11 +20,9 @@ export interface NotesAssistantOptions {
   model: string;
   guardrailModel: string;
   memoryMessages: number;
-  /** What happens to a message when the guardrail's own model call fails. */
-  guardrailOnError: 'block' | 'allow';
 }
 
-export function guardrails(guardrailModel: string, onError: 'block' | 'allow') {
+function guardrails(guardrailModel: string) {
   const normalize = new UnicodeNormalizer({ stripControlChars: true, collapseWhitespace: false });
   // The detector reads only the newest user message, never notes or tool results.
   if (guardrailModel === 'off') return [normalize];
@@ -31,7 +30,8 @@ export function guardrails(guardrailModel: string, onError: 'block' | 'allow') {
     normalize,
     new PromptInjectionDetector({
       model: monitoredGuardrailModel(guardrailModel),
-      errorStrategy: onError === 'block' ? 'strict' : 'warn',
+      // A check that can't run blocks the message.
+      errorStrategy: 'strict',
       threshold: 0.8,
       strategy: 'block',
       lastMessageOnly: true,
@@ -45,18 +45,17 @@ export function createNotesAssistant({
   model,
   guardrailModel,
   memoryMessages,
-  guardrailOnError,
 }: NotesAssistantOptions) {
   return new Agent({
     id: agentId,
     name: 'Notes assistant',
-    description: 'Reads and edits the caller’s notes through the notes API.',
+    description: 'Reads and edits the caller’s notes.',
     // A cache breakpoint after the tools and instructions, which every user's runs share.
     instructions: { role: 'system', content: instructions, providerOptions: promptCaching },
     model,
     tools: notesTools,
     memory: new Memory({ options: { lastMessages: memoryMessages, generateTitle: false } }),
-    inputProcessors: guardrails(guardrailModel, guardrailOnError),
+    inputProcessors: [...guardrails(guardrailModel), new DropPastReasoning()],
     requestContextSchema: agentContextSchema,
   });
 }

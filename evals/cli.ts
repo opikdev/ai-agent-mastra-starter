@@ -1,4 +1,5 @@
 import { loadConfig } from '../src/config.ts';
+import { limits } from '../src/limits.ts';
 import { cases } from './cases.ts';
 import { runCases } from './run.ts';
 
@@ -12,13 +13,14 @@ if (!process.env.ANTHROPIC_API_KEY) {
 
 const config = loadConfig({
   DATABASE_URL: 'postgres://unused@localhost/unused',
-  NOTES_API_URL: 'http://notes.eval',
+  AUTH_URL: 'http://unused.invalid',
   ...process.env,
 });
 
 console.log(`Running ${cases.length} cases against ${config.AGENT_MODEL}\n`);
 const report = await runCases({
   config,
+  limits,
   cases,
   onResult: ({ name, passed, failedGates }) => {
     console.log(

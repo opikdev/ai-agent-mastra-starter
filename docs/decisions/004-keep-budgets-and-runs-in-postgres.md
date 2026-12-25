@@ -6,4 +6,4 @@
 - **Consequences**:
   - Budgets and run state hold across instances and restarts, with no Redis.
   - Budgets count tokens, not dollars, so changing models changes what a budget costs.
-  - A run in flight can finish over budget. Step, output, and time limits cap how far.
+  - [Decision 008](008-reserve-run-tokens-before-streaming.md) keeps parallel runs within the budget.

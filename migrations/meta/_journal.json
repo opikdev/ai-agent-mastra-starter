@@ -29,6 +29,13 @@
       "when": 1794586634607,
       "tag": "0003_reserve_budgets_and_record_stop_reasons",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798182111721,
+      "tag": "0004_replace_notes_api_and_usage_split",
+      "breakpoints": true
     }
   ]
 }

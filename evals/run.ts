@@ -5,9 +5,9 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { runOptions } from '../src/agent/context.ts';
 import { agentId, createNotesAssistant } from '../src/agent/notes-assistant.ts';
 import type { Config } from '../src/config.ts';
-import { createNotesClient } from '../src/notes/client.ts';
-import { createFakeNotesApi } from '../test/fake-notes-api.ts';
+import type { Limits } from '../src/limits.ts';
 import type { EvalCase } from './cases.ts';
+import { createMemoryNotes } from './memory-notes.ts';
 
 export interface CaseResult {
   name: string;
@@ -20,18 +20,9 @@ export interface EvalReport {
   passRate: number;
 }
 
-type EvalConfig = Pick<
-  Config,
-  | 'AGENT_MODEL'
-  | 'GUARDRAIL_MODEL'
-  | 'AGENT_MEMORY_MESSAGES'
-  | 'AGENT_MAX_STEPS'
-  | 'AGENT_MAX_OUTPUT_TOKENS'
-  | 'GUARDRAIL_ON_ERROR'
->;
-
 interface RunOptions {
-  config: EvalConfig;
+  config: Pick<Config, 'AGENT_MODEL' | 'GUARDRAIL_MODEL'>;
+  limits: Limits;
   cases: EvalCase[];
   beforeCase?: (testCase: EvalCase) => void;
   onResult?: (result: CaseResult) => void;
@@ -46,9 +37,10 @@ export function noteId(caseName: string, position: number): string {
   return `note_${caseKey(caseName)}_${position}`;
 }
 
-/** Runs each case against the real agent, with a fake notes API seeded for that case. */
+/** Runs each case against the real agent, with that case's notes in memory. */
 export async function runCases({
   config,
+  limits,
   cases,
   beforeCase,
   onResult,
@@ -56,45 +48,23 @@ export async function runCases({
   const assistant = createNotesAssistant({
     model: config.AGENT_MODEL,
     guardrailModel: config.GUARDRAIL_MODEL,
-    memoryMessages: config.AGENT_MEMORY_MESSAGES,
-    guardrailOnError: config.GUARDRAIL_ON_ERROR,
+    memoryMessages: limits.memoryMessages,
   });
-  const limits = {
-    maxSteps: config.AGENT_MAX_STEPS,
-    maxOutputTokens: config.AGENT_MAX_OUTPUT_TOKENS,
-  };
   const mastra = new Mastra({
     agents: { [agentId]: assistant },
     storage: new InMemoryStore(),
     logger: false,
   });
   const agent = mastra.getAgent(agentId);
-  const notesApi = createFakeNotesApi();
   const results: CaseResult[] = [];
 
   for (const testCase of cases) {
     const key = caseKey(testCase.name);
-    const userId = `usr_eval_${key}`;
-    const token = `eval-token-${key}`;
-    notesApi.addUser(userId, token);
-    notesApi.notes.set(
-      userId,
-      testCase.notes.map((note, position) => ({
-        id: noteId(testCase.name, position),
-        ...note,
-        version: 1,
-        createdAt: '2026-11-01T00:00:00.000Z',
-        updatedAt: '2026-11-01T00:00:00.000Z',
-      })),
+    const notes = createMemoryNotes(
+      testCase.notes.map((note, position) => ({ id: noteId(testCase.name, position), ...note })),
     );
-    const notes = createNotesClient({
-      baseUrl: 'http://notes.eval',
-      token,
-      timeoutMs: 5000,
-      fetch: notesApi.fetch,
-    });
     const { requestContext, ...targetOptions } = runOptions({
-      context: { userId, notes },
+      context: { userId: `usr_eval_${key}`, notes },
       threadId: `thr_eval_${key}`,
       limits,
       tracing: { recordContent: false },

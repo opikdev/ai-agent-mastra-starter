@@ -4,13 +4,39 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+This release makes the starter smaller and easier to run. It changes the API, the settings, and the database.
+
+### Added
+
+- `pnpm dev` runs everything with one command: a local Postgres, migrations, sample notes, and the agent. It needs only `ANTHROPIC_API_KEY`, not Docker. See [decision 012](docs/decisions/012-run-a-local-postgres-for-development.md).
+- `pnpm chat`, a small terminal client that streams replies and asks for approvals.
+- `AUTH_URL`, any endpoint that says who a bearer token belongs to, as `id` or `sub`. `DEV_TOKEN` replaces it in development, and stops the server from starting in production.
+
+### Changed
+
+- **Breaking:** the sample notes live in the agent's own `notes` table. `NOTES_API_URL`, `NOTES_API_TIMEOUT_MS`, and the notes API contract are gone. To act on your own API, follow [Replace the sample notes](docs/customize.md#replace-the-sample-notes).
+- **Breaking:** 12 settings became constants in `src/limits.ts`: `AGENT_MAX_*`, `AGENT_RUN_*`, `AGENT_MEMORY_MESSAGES`, both rate limits, the retention and approval times, and the database pool and timeout. See [decision 013](docs/decisions/013-keep-rare-limits-in-code.md).
+- **Breaking:** usage counts every model together. The `agent` and `guardrail` objects are gone from `done` and `GET /v1/usage`, and a migration drops their columns, so run it after the old version stops. The token metric now names the guardrail's own model, and `agent.model.role` is gone.
+- Tests use the local Postgres instead of Docker.
+- The docs are half as long. Evals are in [docs/customize.md](docs/customize.md#evals), and settings in [docs/deploy.md](docs/deploy.md).
+
+### Removed
+
+- **Breaking:** the limit on runs at once, with `AGENT_MAX_CONCURRENT_RUNS` and the `too-many-runs` problem. The token budget already limits them.
+- **Breaking:** `GUARDRAIL_ON_ERROR`. A message is always refused when the prompt injection check can't run.
+- The startup error about `TRUST_PROXY`, which 0.3.0 replaced.
+
+### Fixed
+
+- Threads longer than the agent's memory, 20 messages, could stop working, because the agent sent Claude old reasoning whose conversation had changed. See [decision 014](docs/decisions/014-drop-past-reasoning.md).
+
 ## [0.3.0] - 2026-12-24
 
 ### Added
 
 - The weekly Security workflow scans the latest released image, and fails on high or critical vulnerabilities that have a fix. Update the base image and release again to clear it.
 - The README explains how to start a project with `pik new` or GitHub's **Use this template**. `pik new` removes that section from the project it creates.
-- [docs/notes-api.md](docs/notes-api.md) documents the contract the agent needs from the notes API: endpoints, fields, auth, errors, and timeouts.
+- `docs/notes-api.md` documents the contract the agent needs from the notes API: endpoints, fields, auth, errors, and timeouts.
 - Each run reserves `AGENT_RUN_TOKEN_LIMIT` tokens, 100,000 by default, of its user's daily budget before it streams, and stops before a step that could pass it. The limit caps the whole run, across its approvals, and the run row records `spent_tokens`. See [decision 008](docs/decisions/008-reserve-run-tokens-before-streaming.md).
 - `AGENT_MAX_CONCURRENT_RUNS`, 3 by default, caps the runs one user streams at once. More return `429 too-many-runs` with `Retry-After`.
 - `Idempotency-Key` on `POST /v1/threads/{id}/messages`: a retry within 24 hours returns `409 duplicate-request` with the `runId` the first request started and its `runStatus`, and the key with a different request returns `422 idempotency-key-reused`. A run that fails before the agent calls a tool frees its key, so a retry with it runs. See [Retry safely](docs/api.md#retry-safely).

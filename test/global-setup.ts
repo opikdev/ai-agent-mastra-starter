@@ -1,9 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { PostgreSqlContainer } from '@testcontainers/postgresql';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
+import { startPostgres } from '../scripts/postgres.ts';
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -20,19 +23,14 @@ interface TestDatabase {
   teardown: () => Promise<void>;
 }
 
-async function startContainer(): Promise<TestDatabase> {
-  const container = await new PostgreSqlContainer('postgres:18-alpine')
-    .withUsername('agent_owner')
-    .withPassword('agent_owner_dev_password')
-    .withDatabase('agent')
-    .withCopyContentToContainer([
-      { content: initSql, target: '/docker-entrypoint-initdb.d/init.sql' },
-    ])
-    .start();
+async function startLocalPostgres(): Promise<TestDatabase> {
+  const folder = await mkdtemp(join(tmpdir(), 'agent-test-'));
+  const postgres = await startPostgres(join(folder, 'postgres'), { durable: false });
   return {
-    ownerUrl: container.getConnectionUri(),
+    ownerUrl: postgres.ownerUrl,
     teardown: async () => {
-      await container.stop();
+      await postgres.stop();
+      await rm(folder, { recursive: true, force: true });
     },
   };
 }
@@ -79,7 +77,7 @@ async function createTemporaryDatabase(adminUrl: string): Promise<TestDatabase> 
 
 export default async function setup(project: TestProject) {
   const adminUrl = process.env.TEST_DATABASE_URL;
-  const database = adminUrl ? await createTemporaryDatabase(adminUrl) : await startContainer();
+  const database = adminUrl ? await createTemporaryDatabase(adminUrl) : await startLocalPostgres();
 
   const appUrl = new URL(database.ownerUrl);
   appUrl.username = 'agent_app';

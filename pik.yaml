@@ -1,6 +1,5 @@
 schema: 1
 requires:
-  - name: docker
   - name: node
     version: 26.0.0
   - name: pnpm
@@ -39,12 +38,7 @@ replace:
       - package.json
       - compose.yaml
       - .devcontainer/devcontainer.json
-      - src/config.ts
-      - docs/operations.md
       - test/e2e/stack.test.ts
-      - test/integration/tracing.test.ts
-      - test/integration/api-docs.test.ts
-      - src/instrumentation.ts
 exclude:
   - .baseline.sha256
   - .github/workflows/baseline-check.yml
@@ -56,7 +50,7 @@ setup:
   - pnpm exec biome format --write .
 next:
   - export ANTHROPIC_API_KEY=<YOUR_KEY>
-  - docker compose up --build --wait agent
+  - pnpm dev
 check:
   - pnpm verify
   - pnpm test:e2e

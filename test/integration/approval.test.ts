@@ -5,11 +5,9 @@ import { createMastra } from '../../src/agent/mastra.ts';
 import { createApp } from '../../src/app.ts';
 import { createDb, createPool } from '../../src/db/client.ts';
 import { runs, tokenUsage } from '../../src/db/schema.ts';
-import { createLogger } from '../../src/platform/logger.ts';
 import {
   eventsOf,
   readSse,
-  runUsage,
   startStack,
   type TestStack,
   type TestUser,
@@ -24,41 +22,37 @@ beforeAll(async () => {
 afterAll(() => stack.close());
 
 async function askToDelete(user: TestUser) {
-  stack.notesApi.notes.set(user.id, [
-    { id: 'note_1', title: 'Old', body: 'x', version: 1, createdAt: 'x', updatedAt: 'x' },
-  ]);
+  const note = await user.addNote('Old');
   const thread = await user.createThread();
-  stack.reply({ tool: { name: 'deleteNote', input: { id: 'note_1' } } });
+  stack.reply({ tool: { name: 'deleteNote', input: { id: note.id } } });
   const events = await user.say(thread.id, 'Delete my note Old');
   const [approval] = eventsOf(events, 'approval-required');
-  return { thread, events, approval };
+  return { note, thread, events, approval };
 }
 
 describe('tool approval', () => {
   it('pauses a delete until the user approves it, then runs it', async () => {
     const user = stack.signUp();
-    const { events, approval } = await askToDelete(user);
-    expect(approval).toMatchObject({ toolName: 'deleteNote', args: { id: 'note_1' } });
+    const { note, events, approval } = await askToDelete(user);
+    expect(approval).toMatchObject({ toolName: 'deleteNote', args: { id: note.id } });
     expect(eventsOf(events, 'done')[0]).toMatchObject({
       runId: approval.runId,
       status: 'awaiting_approval',
     });
-    expect(stack.notesApi.notes.get(user.id)).toHaveLength(1);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(1);
 
     stack.reply({ text: 'Deleted it.' });
     const resumed = await user.decide(approval.runId, approval.toolCallId, true);
-    expect(eventsOf(resumed, 'tool-result')[0].result).toEqual({ deleted: 'note_1' });
+    expect(eventsOf(resumed, 'tool-result')[0].result).toEqual({ deleted: note.id });
     expect(eventsOf(resumed, 'done')[0]).toMatchObject({ status: 'completed' });
-    expect(stack.notesApi.notes.get(user.id)).toHaveLength(0);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(0);
   });
 
   it('takes the approval as soon as the event arrives, before the stream ends', async () => {
     const user = stack.signUp();
-    stack.notesApi.notes.set(user.id, [
-      { id: 'note_1', title: 'Old', body: 'x', version: 1, createdAt: 'x', updatedAt: 'x' },
-    ]);
+    const note = await user.addNote('Old');
     const thread = await user.createThread();
-    stack.reply({ tool: { name: 'deleteNote', input: { id: 'note_1' } } });
+    stack.reply({ tool: { name: 'deleteNote', input: { id: note.id } } });
     const response = await user.request(`/v1/threads/${thread.id}/messages`, {
       method: 'POST',
       json: { content: 'Delete my note Old' },
@@ -75,7 +69,7 @@ describe('tool approval', () => {
     stack.reply({ text: 'Deleted it.' });
     const resumed = await user.decide(approval.runId, approval.toolCallId, true);
     expect(eventsOf(resumed, 'done')[0]).toMatchObject({ status: 'completed' });
-    expect(stack.notesApi.notes.get(user.id)).toHaveLength(0);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(0);
 
     let rest = '';
     for (let chunk = await stream?.read(); chunk && !chunk.done; chunk = await stream?.read()) {
@@ -94,7 +88,7 @@ describe('tool approval', () => {
     stack.reply({ text: 'Okay, I kept it.' });
     const resumed = await user.decide(approval.runId, approval.toolCallId, false, 'Keep it');
     expect(eventsOf(resumed, 'done')[0]).toMatchObject({ status: 'completed' });
-    expect(stack.notesApi.notes.get(user.id)).toHaveLength(1);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(1);
     expect(JSON.stringify(stack.anthropic.requests.at(-1)?.messages)).toContain('Keep it');
   });
 
@@ -103,7 +97,7 @@ describe('tool approval', () => {
     const { approval } = await askToDelete(user);
     stack.reply({ text: 'Deleted.' });
     const resumed = await user.decide(approval.runId, approval.toolCallId, true);
-    expect(eventsOf(resumed, 'done')[0].usage).toEqual(runUsage(tokens(100, 20)));
+    expect(eventsOf(resumed, 'done')[0].usage).toEqual(tokens(100, 20));
     const usage = await (await user.request('/v1/usage')).json();
     expect(usage).toMatchObject({ inputTokens: 200, outputTokens: 40 });
   });
@@ -146,7 +140,7 @@ describe('tool approval', () => {
       json: { toolCallId: approval.toolCallId, approved: true },
     });
     expect(response.status).toBe(404);
-    expect(stack.notesApi.notes.get(owner.id)).toHaveLength(1);
+    expect(await owner.notes.list({ limit: 5 })).toHaveLength(1);
   });
 
   it.each([
@@ -176,15 +170,9 @@ describe('tool approval', () => {
     const user = stack.signUp();
     const { approval } = await askToDelete(user);
 
-    const pool = createPool(stack.config.DATABASE_URL, 5000);
-    const { mastra, agent } = createMastra(stack.config, pool);
-    const restarted = createApp({
-      config: stack.config,
-      db: createDb(pool),
-      logger: createLogger('silent'),
-      agent,
-      fetch: stack.notesApi.fetch,
-    });
+    const pool = createPool(stack.config.DATABASE_URL, 5000, 2);
+    const { mastra, agent } = createMastra(stack.config, pool, stack.dependencies.limits);
+    const restarted = createApp({ ...stack.dependencies, db: createDb(pool), agent });
     stack.reply({ text: 'Deleted.' });
     const response = await restarted.request(`/v1/runs/${approval.runId}/approval`, {
       method: 'POST',
@@ -196,7 +184,7 @@ describe('tool approval', () => {
       body: JSON.stringify({ toolCallId: approval.toolCallId, approved: true }),
     });
     expect(eventsOf(await readSse(response), 'done')[0]).toMatchObject({ status: 'completed' });
-    expect(stack.notesApi.notes.get(user.id)).toHaveLength(0);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(0);
     await mastra.shutdown();
     await pool.end();
   });
@@ -234,20 +222,14 @@ function unansweredToolCalls(request: { messages: Array<{ content: unknown }> } 
 describe('a decision the budget can’t resume', () => {
   let low: TestStack;
   beforeAll(async () => {
-    low = await startStack({
-      DAILY_TOKEN_BUDGET: '500',
-      AGENT_RUN_TOKEN_LIMIT: '200',
-      AGENT_MAX_OUTPUT_TOKENS: '50',
-    });
+    low = await startStack({ DAILY_TOKEN_BUDGET: '500' }, { runTokens: 200, maxOutputTokens: 50 });
   });
   afterAll(() => low.close());
 
   async function pauseWithBudgetSpent(user: TestUser) {
-    low.notesApi.notes.set(user.id, [
-      { id: 'note_1', title: 'Old', body: 'x', version: 1, createdAt: 'x', updatedAt: 'x' },
-    ]);
+    const note = await user.addNote('Old');
     const thread = await user.createThread();
-    low.reply({ tool: { name: 'deleteNote', input: { id: 'note_1' } } });
+    low.reply({ tool: { name: 'deleteNote', input: { id: note.id } } });
     const [approval] = eventsOf(await user.say(thread.id, 'Delete Old'), 'approval-required');
     await low.db.update(tokenUsage).set({ inputTokens: 450 }).where(eq(tokenUsage.userId, user.id));
     return { thread, approval };
@@ -279,7 +261,7 @@ describe('a decision the budget can’t resume', () => {
     const next = await user.say(thread.id, 'Never mind');
     expect(eventsOf(next, 'done')[0].status).toBe('completed');
     expect(unansweredToolCalls(low.anthropic.requests.at(-1))).toEqual([]);
-    expect(low.notesApi.notes.get(user.id)).toHaveLength(1);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(1);
   });
 
   it('ends the run on an approval without calling the tool', async () => {
@@ -292,7 +274,7 @@ describe('a decision the budget can’t resume', () => {
     );
     expect(eventsOf(approved, 'done')[0]).toMatchObject({ reason: 'budget_exceeded' });
     expect(low.anthropic.requests.length).toBe(before);
-    expect(low.notesApi.notes.get(user.id)).toHaveLength(1);
+    expect(await user.notes.list({ limit: 5 })).toHaveLength(1);
     const [row] = await low.db.select().from(runs).where(eq(runs.threadId, thread.id));
     expect(row).toMatchObject({
       status: 'failed',

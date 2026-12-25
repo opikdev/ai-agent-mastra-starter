@@ -2,14 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { createBudget } from '../../src/agent/budget.ts';
 import { deleteInactiveThreads } from '../../src/agent/retention.ts';
-import { createRuns } from '../../src/agent/runs.ts';
 import { idempotencyKeys, rateLimits, runs, tokenUsage } from '../../src/db/schema.ts';
 import { cleanupLockId, deleteExpiredRows } from '../../src/platform/cleanup.ts';
 import { eventsOf, startStack, type TestStack } from '../helpers.ts';
 
-const retention = { runRetentionDays: 30, approvalTtlHours: 24, staleRunMs: 150_000 };
+const retention = { runRetentionDays: 30, approvalHours: 24, staleRunMs: 150_000 };
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
 const daysAgo = (days: number) => hoursAgo(days * 24);
 const pending = { toolCallId: 'toolu_1', toolName: 'deleteNote', args: { id: 'note_1' } };
@@ -135,13 +133,6 @@ describe('cleanup', () => {
 });
 
 describe('thread retention', () => {
-  const limits = {
-    dailyTokens: 1000,
-    runTokenLimit: 100,
-    maxConcurrentRuns: 3,
-    staleAfterMs: 150_000,
-  };
-
   async function age(threadId: string, days: number) {
     await stack.db.execute(
       sql`update mastra.mastra_threads set "updatedAt" = now() - make_interval(days => ${days}), "updatedAtZ" = now() - make_interval(days => ${days}) where id = ${threadId}`,
@@ -165,8 +156,7 @@ describe('thread retention', () => {
       updatedAt: new Date(),
     });
 
-    const runsStore = createRuns(stack.db, createBudget(stack.db, limits), 150_000);
-    await deleteInactiveThreads(stack.agent, runsStore, 90);
+    await deleteInactiveThreads(stack.agent, stack.dependencies.runs, 90);
 
     const status = async (id: string) => (await user.request(`/v1/threads/${id}`)).status;
     expect([await status(old.id), await status(busy.id), await status(recent.id)]).toEqual([

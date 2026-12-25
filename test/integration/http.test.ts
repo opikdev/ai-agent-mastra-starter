@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import type { Assistant } from '../../src/agent/mastra.ts';
 import { createApp } from '../../src/app.ts';
 import { createLogger } from '../../src/platform/logger.ts';
-import { eventsOf, json, startStack, type TestStack, uniqueIp } from '../helpers.ts';
+import { json, startStack, type TestStack, uniqueIp } from '../helpers.ts';
 
 let stack: TestStack;
 beforeAll(async () => {
@@ -18,7 +18,7 @@ describe('http', () => {
     const booted = await startStack({
       ...shipped,
       DATABASE_URL: inject('databaseUrl'),
-      NOTES_API_URL: 'http://notes.test',
+      AUTH_URL: 'http://auth.test/me',
       ANTHROPIC_API_KEY: 'test-anthropic-key',
       LOG_LEVEL: 'silent',
       // app.request() has no socket, so the client IP must come from X-Forwarded-For.
@@ -127,11 +127,9 @@ describe('http', () => {
       },
     } as unknown as Assistant;
     const app = createApp({
-      config: stack.config,
-      db: stack.db,
+      ...stack.dependencies,
       logger: createLogger('error', { write: (line: string) => void lines.push(line) }),
       agent: broken,
-      fetch: stack.notesApi.fetch,
     });
     const user = stack.signUp();
     const response = await app.request('/v1/threads', {
@@ -148,19 +146,5 @@ describe('http', () => {
     expect(problem.detail).not.toContain('exploded');
     expect(problem.detail).toContain(response.headers.get('x-request-id'));
     expect(lines.join('')).toContain('database exploded');
-  });
-
-  it('updates a note after approval, using the note’s current version', async () => {
-    const user = stack.signUp();
-    stack.notesApi.notes.set(user.id, [
-      { id: 'note_5', title: 'Plan', body: 'old', version: 3, createdAt: 'x', updatedAt: 'x' },
-    ]);
-    const thread = await user.createThread();
-    stack.reply({ tool: { name: 'updateNote', input: { id: 'note_5', body: 'new' } } });
-    const paused = await user.say(thread.id, 'Change the plan to new');
-    const [approval] = eventsOf(paused, 'approval-required');
-    stack.reply({ text: 'Updated.' });
-    await user.decide(approval.runId, approval.toolCallId, true);
-    expect(stack.notesApi.notes.get(user.id)?.[0]).toMatchObject({ body: 'new', version: 4 });
   });
 });

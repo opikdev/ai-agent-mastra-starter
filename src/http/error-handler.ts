@@ -23,7 +23,7 @@ const malformedJsonMessage = 'Malformed JSON in request body';
 
 const httpExceptionProblems: Partial<Record<number, [ProblemSlug, string]>> = {
   400: ['validation-failed', 'The request is invalid. Fix it and retry.'],
-  401: ['unauthorized', 'Send a notes API token as Authorization: Bearer <token>.'],
+  401: ['unauthorized', 'Send your token as Authorization: Bearer <token>.'],
   404: ['not-found', 'The resource does not exist.'],
   413: ['payload-too-large', 'The request body is too large.'],
   415: [

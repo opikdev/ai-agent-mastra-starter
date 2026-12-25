@@ -4,7 +4,7 @@ import { idempotencyKeys, type RunStatus, rateLimits, runs, tokenUsage } from '.
 
 export interface Retention {
   runRetentionDays: number;
-  approvalTtlHours: number;
+  approvalHours: number;
   /** A run still running after this long belongs to a process that died. */
   staleRunMs: number;
 }
@@ -21,7 +21,7 @@ const finished: RunStatus[] = ['completed', 'incomplete', 'refused', 'blocked', 
  */
 export async function deleteExpiredRows(db: Db, retention: Retention): Promise<boolean> {
   const retainFrom = sql`(now() - make_interval(days => ${retention.runRetentionDays}::int))`;
-  const approvalExpiry = sql`(now() - make_interval(hours => ${retention.approvalTtlHours}::int))`;
+  const approvalExpiry = sql`(now() - make_interval(hours => ${retention.approvalHours}::int))`;
   const staleBefore = sql`(now() - make_interval(secs => ${retention.staleRunMs / 1000}))`;
   return db.transaction(async (tx) => {
     const { rows } = await tx.execute<{ locked: boolean }>(

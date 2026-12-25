@@ -1,6 +1,4 @@
-import { context, metrics, propagation, trace } from '@opentelemetry/api';
-import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
-import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { metrics } from '@opentelemetry/api';
 import {
   AggregationTemporality,
   MeterProvider,
@@ -19,21 +17,15 @@ class TestReader extends MetricReader {
 }
 
 const reader = new TestReader();
-const contextManager = new AsyncLocalStorageContextManager();
 let stack: TestStack;
 
 beforeAll(async () => {
-  context.setGlobalContextManager(contextManager.enable());
-  propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   metrics.setGlobalMeterProvider(new MeterProvider({ readers: [reader] }));
-  stack = await startStack();
+  stack = await startStack({ GUARDRAIL_MODEL: 'anthropic/claude-haiku-5-5' });
 });
 
 afterAll(async () => {
   await stack.close();
-  contextManager.disable();
-  context.disable();
-  propagation.disable();
   metrics.disable();
 });
 
@@ -50,21 +42,6 @@ function points(collected: ResourceMetrics, name: string): HistogramPoint[] {
 }
 
 describe('telemetry', () => {
-  it('sends the trace context to the notes API from a tool call', async () => {
-    const user = stack.signUp();
-    const thread = await user.createThread();
-    stack.reply({ tool: { name: 'listNotes', input: {} } }, { text: 'None.' });
-    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
-    const span = trace.wrapSpanContext({ traceId, spanId: '00f067aa0ba902b7', traceFlags: 1 });
-    await context.with(trace.setSpan(context.active(), span), () =>
-      user.say(thread.id, 'What notes do I have?'),
-    );
-    const call = stack.notesApi.requests.findLast(
-      (request) => new URL(request.url).pathname === '/v1/notes',
-    );
-    expect(call?.headers.get('traceparent')).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
-  });
-
   it('records runs and tokens as OTLP metrics', async () => {
     const user = stack.signUp();
     const thread = await user.createThread();
@@ -77,11 +54,13 @@ describe('telemetry', () => {
       runs.find((point) => point.attributes['agent.run.status'] === 'completed')?.value.count,
     ).toBeGreaterThan(0);
     const tokens = points(resourceMetrics, 'gen_ai.client.token.usage');
-    const input = tokens.find(
-      (point) =>
-        point.attributes['gen_ai.token.type'] === 'input' &&
-        point.attributes['gen_ai.request.model'] === 'claude-sonnet-5-5',
-    );
-    expect(input?.value.sum).toBeGreaterThanOrEqual(100);
+    for (const model of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
+      const input = tokens.find(
+        ({ attributes }) =>
+          attributes['gen_ai.token.type'] === 'input' &&
+          attributes['gen_ai.request.model'] === model,
+      );
+      expect(input?.value.sum, model).toBeGreaterThanOrEqual(100);
+    }
   });
 });

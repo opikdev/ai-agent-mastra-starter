@@ -10,7 +10,8 @@
     "node": ">=26"
   },
   "scripts": {
-    "dev": "node --env-file=.env --watch src/index.ts",
+    "dev": "node scripts/dev.ts",
+    "chat": "node scripts/chat.ts",
     "start": "node --import ./src/instrumentation.ts src/index.ts",
     "db:generate": "drizzle-kit generate",
     "db:check": "scripts/check-migrations.sh",
@@ -23,7 +24,7 @@
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "eval": "node --env-file-if-exists=.env evals/cli.ts",
     "verify": "pnpm lint && pnpm typecheck && pnpm db:check && pnpm test:coverage && .agents/check.sh && .github/scripts/check-repo-standards.sh",
-    "openapi:generate": "node scripts/generate-openapi.ts"
+    "openapi:generate": "node scripts/generate-openapi.ts && biome format --write openapi.json"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.6",
@@ -50,14 +51,12 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.6",
     "@opentelemetry/context-async-hooks": "^3.1.1",
-    "@opentelemetry/core": "^3.1.1",
     "@opentelemetry/sdk-metrics": "^3.1.1",
-    "@testcontainers/postgresql": "^12.2.1",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^5.1.0",
     "drizzle-kit": "^0.31.11",
-    "testcontainers": "^12.2.1",
+    "embedded-postgres": "18.7.0-beta.19",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   }

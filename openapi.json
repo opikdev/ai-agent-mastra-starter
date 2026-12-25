@@ -235,7 +235,7 @@
         }
       },
       "TooManyRequests": {
-        "description": "Problem Details with `type` `urn:problem:rate-limited` or `urn:problem:budget-exceeded` or `urn:problem:too-many-runs`",
+        "description": "Problem Details with `type` `urn:problem:rate-limited` or `urn:problem:budget-exceeded`",
         "headers": {
           "X-Request-Id": {
             "$ref": "#/components/headers/X-Request-Id"
@@ -556,62 +556,9 @@
           },
           "cacheWriteInputTokens": {
             "type": "integer"
-          },
-          "agent": {
-            "type": "object",
-            "properties": {
-              "inputTokens": {
-                "type": "integer"
-              },
-              "outputTokens": {
-                "type": "integer"
-              },
-              "cacheReadInputTokens": {
-                "type": "integer"
-              },
-              "cacheWriteInputTokens": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "inputTokens",
-              "outputTokens",
-              "cacheReadInputTokens",
-              "cacheWriteInputTokens"
-            ]
-          },
-          "guardrail": {
-            "type": "object",
-            "properties": {
-              "inputTokens": {
-                "type": "integer"
-              },
-              "outputTokens": {
-                "type": "integer"
-              },
-              "cacheReadInputTokens": {
-                "type": "integer"
-              },
-              "cacheWriteInputTokens": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "inputTokens",
-              "outputTokens",
-              "cacheReadInputTokens",
-              "cacheWriteInputTokens"
-            ]
           }
         },
-        "required": [
-          "inputTokens",
-          "outputTokens",
-          "cacheReadInputTokens",
-          "cacheWriteInputTokens",
-          "agent",
-          "guardrail"
-        ]
+        "required": ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheWriteInputTokens"]
       }
     },
     "parameters": {}

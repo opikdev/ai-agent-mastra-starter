@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 const uuidHex = /^[0-9a-f]{32}$/;
 
-export type IdPrefix = 'thr' | 'run';
+export type IdPrefix = 'thr' | 'run' | 'note';
 
 export function toPublicId(prefix: IdPrefix, uuid: string): string {
   return `${prefix}_${uuid.replaceAll('-', '')}`;

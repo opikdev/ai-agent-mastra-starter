@@ -5,7 +5,7 @@ import { loadConfig } from '../../src/config.ts';
 
 const required = {
   DATABASE_URL: 'postgres://u:p@localhost/db',
-  NOTES_API_URL: 'http://notes.test',
+  AUTH_URL: 'http://auth.test/me',
   ANTHROPIC_API_KEY: 'sk-test',
 };
 
@@ -14,17 +14,7 @@ describe('loadConfig', () => {
     expect(loadConfig(required)).toMatchObject({
       AGENT_MODEL: 'anthropic/claude-sonnet-5-5',
       GUARDRAIL_MODEL: 'anthropic/claude-haiku-5-5',
-      AGENT_MAX_STEPS: 8,
-      AGENT_MAX_OUTPUT_TOKENS: 16_000,
-      AGENT_RUN_TIMEOUT_MS: 120_000,
-      AGENT_RUN_TOKEN_LIMIT: 100_000,
-      AGENT_MAX_CONCURRENT_RUNS: 3,
-      GUARDRAIL_ON_ERROR: 'block',
       DAILY_TOKEN_BUDGET: 500_000,
-      DATABASE_POOL_MAX: 10,
-      RUN_RETENTION_DAYS: 30,
-      APPROVAL_TTL_HOURS: 24,
-      THREAD_RETENTION_DAYS: 90,
       TRUST_PROXY_HOPS: 0,
       CORS_ORIGINS: [],
       DOCS_ENABLED: false,
@@ -39,22 +29,20 @@ describe('loadConfig', () => {
       ...required,
       OTEL_EXPORTER_OTLP_ENDPOINT: '',
       CORS_ORIGINS: '',
-      AGENT_MAX_STEPS: '',
+      DAILY_TOKEN_BUDGET: '',
       DOCS_ENABLED: '',
     });
     expect(config.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
-    expect(config.AGENT_MAX_STEPS).toBe(8);
+    expect(config.DAILY_TOKEN_BUDGET).toBe(500_000);
     expect(config.DOCS_ENABLED).toBe(false);
   });
 
-  it('loads the values shipped in .env.example, given a key', () => {
+  it('accepts the values shipped in .env.example, and asks for what they leave empty', () => {
     const shipped = parseEnv(readFileSync('.env.example', 'utf8'));
-    expect(() => loadConfig({ ...shipped, ANTHROPIC_API_KEY: 'sk-test' })).not.toThrow();
-  });
-
-  it('asks for a key when .env.example is used as it is', () => {
-    const shipped = parseEnv(readFileSync('.env.example', 'utf8'));
-    expect(() => loadConfig(shipped)).toThrow(/ANTHROPIC_API_KEY: is required/);
+    expect(() => loadConfig({ ...shipped, ...required })).not.toThrow();
+    for (const name of Object.keys(required)) {
+      expect(() => loadConfig({ ...shipped, ...required, [name]: '' }), name).toThrow(name);
+    }
   });
 
   it('parses lists and proxy hops', () => {
@@ -67,12 +55,6 @@ describe('loadConfig', () => {
     expect(config.TRUST_PROXY_HOPS).toBe(2);
   });
 
-  it.each(['true', 'false', ''])('tells you how to replace TRUST_PROXY=%s', (value) => {
-    expect(() => loadConfig({ ...required, TRUST_PROXY: value })).toThrow(
-      'TRUST_PROXY was replaced by TRUST_PROXY_HOPS. Set TRUST_PROXY_HOPS=1 for the old behavior.',
-    );
-  });
-
   it.each(['debug', 'info', 'warn', 'error', 'silent'])('accepts LOG_LEVEL=%s', (level) => {
     expect(loadConfig({ ...required, LOG_LEVEL: level }).LOG_LEVEL).toBe(level);
   });
@@ -81,14 +63,9 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...required, LOG_LEVEL: level })).toThrow(/LOG_LEVEL/);
   });
 
-  it('parses the pool size', () => {
-    expect(loadConfig({ ...required, DATABASE_POOL_MAX: '25' }).DATABASE_POOL_MAX).toBe(25);
-  });
-
-  it.each(['0', '-1', '2.5', 'many'])('rejects a pool size of %s', (value) => {
-    expect(() => loadConfig({ ...required, DATABASE_POOL_MAX: value })).toThrow(
-      /DATABASE_POOL_MAX/,
-    );
+  it('accepts DEV_TOKEN in place of AUTH_URL outside production', () => {
+    const env = { ...required, AUTH_URL: undefined, DEV_TOKEN: 'long-enough-token' };
+    expect(loadConfig(env).DEV_TOKEN).toBe('long-enough-token');
   });
 
   it('needs no Anthropic key when no model is from Anthropic', () => {
@@ -103,13 +80,13 @@ describe('loadConfig', () => {
 
   it.each([
     ['DATABASE_URL', { ...required, DATABASE_URL: undefined }],
-    ['NOTES_API_URL', { ...required, NOTES_API_URL: undefined }],
+    ['AUTH_URL', { ...required, AUTH_URL: undefined }],
+    ['AUTH_URL', { ...required, AUTH_URL: 'ftp://auth.test' }],
+    ['DEV_TOKEN', { ...required, DEV_TOKEN: 'short' }],
+    ['DEV_TOKEN', { ...required, DEV_TOKEN: 'long-enough-token', NODE_ENV: 'production' }],
     ['ANTHROPIC_API_KEY', { ...required, ANTHROPIC_API_KEY: undefined }],
-    ['AGENT_MAX_STEPS', { ...required, AGENT_MAX_STEPS: '0' }],
-    ['APPROVAL_TTL_HOURS', { ...required, APPROVAL_TTL_HOURS: '0' }],
-    ['GUARDRAIL_ON_ERROR', { ...required, GUARDRAIL_ON_ERROR: 'ignore' }],
-    ['AGENT_RUN_TOKEN_LIMIT', { ...required, AGENT_RUN_TOKEN_LIMIT: '600000' }],
-    ['SHUTDOWN_TIMEOUT_SECONDS', { ...required, SHUTDOWN_TIMEOUT_SECONDS: '1' }],
+    ['DAILY_TOKEN_BUDGET', { ...required, DAILY_TOKEN_BUDGET: '0' }],
+    ['DAILY_TOKEN_BUDGET', { ...required, DAILY_TOKEN_BUDGET: '99999' }],
     ['DOCS_ENABLED', { ...required, DOCS_ENABLED: 'maybe' }],
     ['TRUST_PROXY_HOPS', { ...required, TRUST_PROXY_HOPS: '-1' }],
     ['TRUST_PROXY_HOPS', { ...required, TRUST_PROXY_HOPS: '1.5' }],

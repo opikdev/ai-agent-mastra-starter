@@ -5,7 +5,7 @@ import * as schema from './schema.ts';
 export function createPool(
   connectionString: string,
   statementTimeoutMs: number,
-  max = 10,
+  max: number,
 ): pg.Pool {
   return new pg.Pool({
     connectionString,

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { project } from '../../src/platform/project.ts';
 import { json, startStack, type TestStack } from '../helpers.ts';
 
 interface Response {
@@ -107,7 +108,7 @@ describe('the docs page', () => {
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     );
     const page = await response.text();
-    expect(page).toContain('<title>ai-agent-mastra-starter</title>');
+    expect(page).toContain(`<title>${project.name}</title>`);
     expect(page).not.toMatch(/https?:\/\//);
     expect([...page.matchAll(/<script(?![^>]*\ssrc=)[^>]*>|<style\b/gi)]).toEqual([]);
     for (const src of page.matchAll(/(?:src|href)="([^"]+)"/g)) {

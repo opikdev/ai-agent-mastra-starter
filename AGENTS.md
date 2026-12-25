@@ -6,12 +6,9 @@ A production-ready AI agent API in TypeScript: Mastra, Claude, Hono, Drizzle, an
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | How a message becomes an agent run, and which module does what |
 | [docs/api.md](docs/api.md) | Endpoints, stream events, and approvals |
-| [docs/customize.md](docs/customize.md) | How to change the model, add an agent or a tool, or connect another API |
-| [docs/notes-api.md](docs/notes-api.md) | The contract the API the agent acts on must meet. Compose runs an example of it |
-| [docs/evals.md](docs/evals.md) | How to add and run evals |
+| [docs/customize.md](docs/customize.md) | How to connect sign-in, add a tool, replace the sample notes, change the model, and add evals |
+| [docs/deploy.md](docs/deploy.md) | Settings, the go-live checklist, costs, and tracing |
 | [docs/errors.md](docs/errors.md) | Every problem type the API can return |
-| [docs/operations.md](docs/operations.md) | Configuration, deploys, costs, and tracing |
-| [docs/deploy.md](docs/deploy.md) | The go-live checklist: TLS, secrets, migrations, draining, and docs |
 | [docs/decisions/](docs/decisions/) | Why it's built this way |
 | `.agents/skills/` | Step-by-step guides for recurring tasks |
 | `.mcp.json` | MCP servers for this project |
@@ -20,27 +17,27 @@ A production-ready AI agent API in TypeScript: Mastra, Claude, Hono, Drizzle, an
 
 | Task | Command |
 |---|---|
-| Run everything | `docker compose up --build --wait agent` |
-| Run the agent on your machine | `docker compose up --build --wait db notes-api`, `docker compose run --build --rm migrate`, then `pnpm dev` |
+| Run the agent and its Postgres | `pnpm dev`. Needs `ANTHROPIC_API_KEY` |
+| Talk to it in the terminal | `pnpm chat` |
 | Run all gates | `pnpm verify` |
-| Test against the real Docker images | `pnpm test:e2e` |
+| Test `pnpm dev` and the Docker image | `pnpm test:e2e` |
 | Run the live evals | `pnpm eval` |
 | Create a migration | `pnpm db:generate` |
 | Regenerate the API contract | `pnpm openapi:generate` |
 
 ## Rules
 
-- Don't commit until `pnpm verify` passes. Tests need Docker, or `TEST_DATABASE_URL` set to a Postgres 18 server. If neither is available, stop and report that instead of committing.
-- Run `pnpm verify` before calling work done. For changes to Docker, Compose, or startup, run `pnpm test:e2e` too.
+- Run `pnpm verify` before committing or calling work done. As root, where the local Postgres can't run, set `TEST_DATABASE_URL` to a Postgres 18 server.
+- For changes to Docker, Compose, or startup, run `pnpm test:e2e` too.
 - If the check blocks you, fix the cause. Never edit `.agents/check.sh`, `.githooks/`, or the harness workflow to get past it, and never use `--no-verify`. If the request can't be done without that, stop and ask.
 - After cloning, run `git config core.hooksPath .githooks` once to turn on the hook.
 - Tests never call a real model. Script replies on the fake in `test/fake-anthropic.ts`. Only `pnpm eval` spends money, so ask before running it.
-- Never send `temperature`, `top_p`, `top_k`, a forced `tool_choice`, or an assistant prefill. Claude 5.5 models reject them.
+- Never send `temperature`, `top_p`, `top_k`, a forced `tool_choice`, or an assistant prefill. Current Claude models reject them.
 - Serve one agent per deployment, because threads don't record their agent. To add one, follow [docs/customize.md](docs/customize.md#add-an-agent).
 - Keep `@mastra/core` pinned to an exact version. Upgrade it on purpose, as in [docs/customize.md](docs/customize.md#upgrade-mastra).
 - Give every tool that changes or deletes data `requireApproval: true`, and add an eval case for it.
-- Keep the starter independent of other starters: tests use the fakes in `test/`, and Compose's `notes-*` services are only an example backend. Update [docs/notes-api.md](docs/notes-api.md) when the notes client changes.
-- Tools call outside systems with the caller's own credentials from the request context. Never give a tool a shared admin credential.
+- Tools reach data only through the request context, which holds one user's. Outside systems get the caller's own credentials, never a shared admin key.
+- Add an environment variable only for what differs between deploys. Other limits go in `src/limits.ts`.
 - Tools return `{ error }` for failures the model can act on, and throw for bugs.
 - Throw `ProblemError` for every HTTP failure, and add new types to `src/platform/problem.ts` and `docs/errors.md`.
 - Define routes with `createRoute()`. When an endpoint changes, run `pnpm openapi:generate` and commit `openapi.json` in the same change. A test fails on drift.

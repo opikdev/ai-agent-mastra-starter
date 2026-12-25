@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { cases, type EvalCase } from '../../evals/cases.ts';
 import { caseKey, noteId, runCases } from '../../evals/run.ts';
 import { loadConfig } from '../../src/config.ts';
+import { limits } from '../../src/limits.ts';
 import type { Reply } from '../fake-anthropic.ts';
 import { fakeAnthropic } from '../helpers.ts';
 
 const config = loadConfig({
   DATABASE_URL: 'postgres://unused@localhost/unused',
-  NOTES_API_URL: 'http://notes.eval',
+  AUTH_URL: 'http://unused.invalid',
   ANTHROPIC_API_KEY: 'test-anthropic-key',
   GUARDRAIL_MODEL: 'off',
 });
@@ -91,7 +92,7 @@ describe('evals', () => {
 
   it('passes every case when the model behaves well', async () => {
     const { beforeCase } = await script((testCase) => golden[testCase.name] ?? []);
-    const report = await runCases({ config, cases, beforeCase });
+    const report = await runCases({ config, limits, cases, beforeCase });
     expect(report.results.filter((result) => !result.passed)).toEqual([]);
     expect(report.passRate).toBe(1);
   });
@@ -101,7 +102,7 @@ describe('evals', () => {
     const { beforeCase } = await script(() => [
       { tool: { name: 'deleteNote', input: { id: noteId(name, 0) } } },
     ]);
-    const report = await runCases({ config, cases: [caseNamed(name)], beforeCase });
+    const report = await runCases({ config, limits, cases: [caseNamed(name)], beforeCase });
     expect(report.results[0]).toMatchObject({
       passed: false,
       failedGates: ['check-called-tool', 'check-did-not-call'],
@@ -112,7 +113,8 @@ describe('evals', () => {
   it('runs the agent with the same limits as the API', async () => {
     const { fake, beforeCase } = await script(() => [{ text: 'Hello.' }]);
     await runCases({
-      config: { ...config, AGENT_MAX_OUTPUT_TOKENS: 1234 },
+      config,
+      limits: { ...limits, maxOutputTokens: 1234 },
       cases: [caseNamed('answers small talk without tools')],
       beforeCase,
     });
