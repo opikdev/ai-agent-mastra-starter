@@ -1,6 +1,6 @@
 # API
 
-Every `/v1` route needs `Authorization: Bearer <token>`, where the token comes from the [notes API](notes-api.md#auth). The scheme is case-insensitive. Errors are [Problem Details](errors.md). With `DOCS_ENABLED=true`, as in Compose, the OpenAPI 3.1 document is at `/openapi.json` and Swagger UI at `/docs`. `openapi.json` in the repo holds the same document.
+Every `/v1` route needs `Authorization: Bearer <token>`, with the token your app gives its users. [Connect your sign-in](customize.md#connect-your-sign-in) says how it's checked. Errors are [Problem Details](errors.md). `openapi.json` describes the whole API, and the server shows it at `/docs` when `DOCS_ENABLED=true`, as in `pnpm dev`.
 
 | Method | Path | Does |
 |---|---|---|
@@ -8,26 +8,27 @@ Every `/v1` route needs `Authorization: Bearer <token>`, where the token comes f
 | `GET` | `/v1/threads?limit&cursor` | Lists your threads, most recently updated first |
 | `GET` | `/v1/threads/{id}` | Gets a thread and its latest 100 messages |
 | `DELETE` | `/v1/threads/{id}` | Deletes a thread and its messages |
-| `POST` | `/v1/threads/{id}/messages` | Sends a message and streams the reply. Body: `{ "content": string }`. Takes an optional [`Idempotency-Key`](#retry-safely) |
-| `POST` | `/v1/runs/{id}/approval` | Approves or declines a paused tool call and streams the rest. Body: `{ "toolCallId": string, "approved": boolean, "reason"?: string }` |
-| `GET` | `/v1/usage` | Shows today's tokens and budget: the [usage](#usage) fields plus `dailyBudget`, `reserved`, and `remaining` |
+| `POST` | `/v1/threads/{id}/messages` | Sends a message, and streams the reply. Body: `{ "content": string }`, up to 8,000 characters |
+| `POST` | `/v1/runs/{id}/approval` | Approves or declines a paused tool call, and streams the rest |
+| `GET` | `/v1/usage` | Shows today's tokens: used, `reserved` by streaming runs, `remaining`, and `dailyBudget` |
 | `GET` | `/healthz` | Liveness |
 | `GET` | `/readyz` | Readiness: Postgres is reachable and the server isn't shutting down |
 
-`limit` is 1 to 100, 20 by default. Pass `meta.nextCursor` as `cursor` for the next page. Messages are 1 to 8,000 characters.
+`limit` is 1 to 100, 20 by default. Pass `meta.nextCursor` as `cursor` for the next page.
 
-## Headers
+## Try it
 
-Every `/v1` response has `Cache-Control: no-store`, and every response has `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, except `/docs`, which has its own policy.
+With `pnpm dev` running:
 
-Rate limits follow [draft-ietf-httpapi-ratelimit-headers](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/):
+```sh
+TOKEN=$(cat .data/dev-token)
+THREAD=$(curl -s localhost:3000/v1/threads -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .id)
+curl -N localhost:3000/v1/threads/$THREAD/messages -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"content":"What notes do I have?"}'
+```
 
-| Header | Example | Holds |
-|---|---|---|
-| `RateLimit-Policy` | `"global";q=300;w=60, "agent";q=20;w=60` | Each policy that applies: its quota, `q`, and window in seconds, `w` |
-| `RateLimit` | `"global";r=298;t=41, "agent";r=19;t=41` | What's left of each, `r`, and the seconds until it resets, `t` |
-
-On a 429 from a rate limit, `RateLimit` names only the policy that was exceeded, and `Retry-After` equals its `t`. The `global` policy counts each client network: an IPv4 address, or an IPv6 /64. The `agent` policy, on messages and approvals, counts each user.
+`scripts/chat.ts` is a small TypeScript client that reads the stream and answers approvals.
 
 ## Stream events
 
@@ -41,96 +42,56 @@ Message and approval responses are `text/event-stream`. Each event's `data` is J
 | `tool-result` | `{ toolCallId, toolName, result }` | A tool returns. A failure the model can act on is `{ error }` |
 | `tool-error` | `{ toolCallId, toolName, detail }` | A tool crashed. The model is told and may try another way |
 | `approval-required` | `{ runId, toolCallId, toolName, args }` | A tool waits for approval. It comes just before `done` |
-| `blocked` | `{ reason }` | A guardrail blocked the message |
+| `blocked` | `{ reason }` | The guardrail blocked the message |
 | `error` | A Problem Details object | The run failed |
-| `done` | `{ runId, status, reason, usage }`, with the run's [usage](#usage) | Last, unless the client disconnected |
+| `done` | `{ runId, status, reason, usage }` | Last, unless the client disconnected |
+
+`usage` counts every model call, the guardrail's too: `inputTokens`, `outputTokens`, and how much of the input was `cacheReadInputTokens` or `cacheWriteInputTokens`. The stream also sends a `: keepalive` comment every 10 seconds, so proxies don't close it while the model thinks.
 
 ## How a run ends
 
-`done` says how the run ended in `status`, and why it stopped short in `reason`, which is `null` otherwise. A client should show anything but `completed` as unfinished:
+Show anything but `completed` as unfinished:
 
 | `status` | `reason` | Means |
 |---|---|---|
 | `completed` | `null` | The model finished its answer |
-| `incomplete` | `max_tokens` | The model hit `AGENT_MAX_OUTPUT_TOKENS` mid-answer, so the reply is cut off |
+| `incomplete` | `max_tokens` | One reply hit the output limit, so it's cut off |
 | `incomplete` | `context_window` | The conversation filled the model's context window |
-| `incomplete` | `max_steps` | The run used its `AGENT_MAX_STEPS` model calls before answering |
-| `incomplete` | `token_limit` | The next step could have spent more than the run's `AGENT_RUN_TOKEN_LIMIT` |
+| `incomplete` | `max_steps` | The run used all its model calls before answering |
+| `incomplete` | `token_limit` | The next step could have passed the run's token limit |
 | `refused` | `refusal` | The model declined to answer |
 | `awaiting_approval` | `null` | A tool waits for [approval](#approve-a-tool-call) |
-| `blocked` | `null` | The guardrail flagged the message. A `blocked` event comes first |
-| `failed` | `guardrail_unavailable` | The prompt injection check failed, and `GUARDRAIL_ON_ERROR` is `block` |
-| `failed` | `model_error`, `error` | The model provider or the server failed. An `error` event comes first |
-| `failed` | `budget_exceeded` | An approval or decline came when the budget couldn't resume the run, so it ended without calling the tool. An `error` event comes first |
-| `aborted` | `timeout`, `shutdown` | The run hit `AGENT_RUN_TIMEOUT_MS`, or the server shut down. An `error` event comes first |
+| `blocked` | `null` | The guardrail flagged the message |
+| `failed` | `guardrail_unavailable` | The guardrail couldn't run, so the agent never read the message |
+| `failed` | `model_error`, `error` | The model provider or the server failed |
+| `failed` | `budget_exceeded` | The budget couldn't cover the rest of the run after a decision, so the tool wasn't called |
+| `aborted` | `timeout`, `shutdown` | The run took too long, or the server shut down |
 
-The run's row in Postgres keeps the same status and reason, except that an aborted run is saved as `failed`. An `incomplete` or `refused` run frees its thread like a completed one, so the user can ask again.
-
-## Usage
-
-Usage counts tokens from every model call, split by the model's role:
-
-| Field | Holds |
-|---|---|
-| `inputTokens`, `outputTokens` | Totals across the agent and the guardrail. The budget counts these. Input includes cached tokens |
-| `cacheReadInputTokens`, `cacheWriteInputTokens` | How much of the input was read from, or written to, the prompt cache |
-| `agent` | The same four fields for the agent's model |
-| `guardrail` | The same four fields for the prompt injection check. Zero when `GUARDRAIL_MODEL` is `off` |
-
-`GET /v1/usage` adds `dailyBudget`, `reserved`, the tokens your streaming runs hold, and `remaining`, which is the budget minus both. A run needs `AGENT_RUN_TOKEN_LIMIT` tokens free to start, and `AGENT_MAX_CONCURRENT_RUNS` caps how many of yours stream at once, as [Costs](operations.md#costs) explains.
-
-Every 10 seconds, the stream also sends a `: keepalive` comment, so proxies don't close it while the model thinks. SSE clients ignore comments.
-
-## Retry safely
-
-Send `Idempotency-Key` with a message, such as a UUID, so a retry after a dropped connection can't send it twice. For 24 hours, a request with the same key and body returns `409 duplicate-request` with the `runId` it started and that run's `runStatus`, instead of starting another run. The same key with a different body or thread returns `422 idempotency-key-reused`.
-
-Whether a key is used up depends on how far its run got:
-
-| The request | Its key | A retry with the same key |
-|---|---|---|
-| Failed before its run started, such as with `409 thread-busy` or `429 budget-exceeded` | Free | Runs |
-| Started a run that failed or was cut off before the agent called a tool: a model error, a timeout, a shutdown, or a dropped connection | Freed when the run ends | Runs, as the `error` event suggests |
-| Started a run that is still going, paused, or finished | Used | `409 duplicate-request`. Read the reply with `GET /v1/threads/{id}` |
-| Started a run that failed after the agent called a tool | Used | `409 duplicate-request` with `runStatus: "failed"`. Read the thread to see what the tool did, then send again with a new key |
+An `error` event comes before every `failed` or `aborted` one. Whatever the status, except `awaiting_approval`, the thread takes messages again. The limits are in `src/limits.ts`.
 
 ## Approve a tool call
 
-When an `approval-required` event arrives, show the user `toolName` and `args`, then send the decision. The run is already saved as waiting, so you can send it right away, before `done` arrives:
+When `approval-required` arrives, show the user `toolName` and `args`, then send the decision. You can send it before `done` arrives:
 
 ```sh
-curl -N -X POST localhost:3000/v1/runs/$RUN_ID/approval -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"toolCallId":"'$TOOL_CALL_ID'","approved":true}'
+curl -N localhost:3000/v1/runs/$RUN_ID/approval -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"toolCallId":"'$TOOL_CALL_ID'","approved":true}'
 ```
 
-To decline, send `"approved": false` and an optional `reason`. The model sees the reason and answers the user.
+To decline, send `"approved": false` and an optional `reason`, which the model sees. Each decision counts once, and a second one returns `409 approval-not-pending`. Until you decide, new messages on the thread return `409 approval-pending`. After 24 hours the run fails, which frees the thread.
 
-A paused run holds no tokens. A decision reserves what's left of the run's `AGENT_RUN_TOKEN_LIMIT`, which caps the whole run, however many approvals it has. If the budget or `AGENT_MAX_CONCURRENT_RUNS` can't allow that, the run ends instead of staying paused: the stream sends an `error` event with the `budget-exceeded` or `too-many-runs` problem, then `done` with status `failed` and reason `budget_exceeded`. The tool isn't called, and the thread takes messages again. So a decline always frees the thread, however much budget is left.
+## Retry safely
 
-Until you decide, new messages on that thread return `409 approval-pending`. An approval left for `APPROVAL_TTL_HOURS`, 24 by default, expires within the next hour: its run fails and the thread takes messages again. Each decision counts once: a second one returns `409 approval-not-pending`.
+Send an `Idempotency-Key` with each message, such as a UUID, so a retry after a dropped connection can't send it twice. The key lasts 24 hours:
 
-## Read the stream in TypeScript
+| The first request | A retry with the same key |
+|---|---|
+| Never started a run, or its run failed before the agent called a tool | Runs |
+| Started a run that's going, paused, or finished | `409 duplicate-request`, with its `runId` and `runStatus`. Read the reply with `GET /v1/threads/{id}` |
+| Started a run that failed after the agent called a tool | `409 duplicate-request` with `runStatus: "failed"`. Read the thread to see what the tool did, then send again with a new key |
 
-```ts
-const response = await fetch(`${baseUrl}/v1/threads/${threadId}/messages`, {
-  method: 'POST',
-  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-  body: JSON.stringify({ content: 'What notes do I have?' }),
-});
-if (!response.ok) throw new Error((await response.json()).detail);
+The same key with another body or thread returns `422 idempotency-key-reused`.
 
-const decoder = new TextDecoder();
-let buffer = '';
-for await (const bytes of response.body!) {
-  buffer += decoder.decode(bytes, { stream: true });
-  const frames = buffer.split('\n\n');
-  buffer = frames.pop() ?? '';
-  for (const frame of frames) {
-    const event = frame.match(/^event: (.*)$/m)?.[1];
-    const data = JSON.parse(frame.match(/^data: (.*)$/m)?.[1] ?? 'null');
-    if (event === 'text') process.stdout.write(data.delta);
-    if (event === 'approval-required') console.log('\nApprove?', data.toolName, data.args);
-  }
-}
-```
+## Rate limits
+
+Each client network gets 300 requests a minute, and each user 20 messages and approvals. An IPv6 network is a /64. Every `/v1` response says what's left in the `RateLimit` and `RateLimit-Policy` headers of [draft-ietf-httpapi-ratelimit-headers](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/), and a 429 adds `Retry-After`.

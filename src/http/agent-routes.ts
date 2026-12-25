@@ -4,24 +4,12 @@ import type { ChunkType } from '@mastra/core/stream';
 import { isSpanContextValid, trace } from '@opentelemetry/api';
 import type { Context, MiddlewareHandler } from 'hono';
 import { type SSEStreamingApi, streamSSE } from 'hono/streaming';
-import {
-  addUsage,
-  type Budget,
-  noUsage,
-  summarize,
-  tokensOf,
-  type Usage,
-  type UsageRole,
-} from '../agent/budget.ts';
-import {
-  type GuardrailMonitor,
-  type RunLimits,
-  runOptions,
-  type StopCondition,
-} from '../agent/context.ts';
+import { addUsage, type Budget, emptyUsage, tokensOf, type Usage } from '../agent/budget.ts';
+import { type GuardrailMonitor, runOptions, type StopCondition } from '../agent/context.ts';
 import type { Assistant } from '../agent/mastra.ts';
 import { type Outcome, outcomeOf, type RelayResult, relay, stepUsage } from '../agent/relay.ts';
 import type { Run, Runs } from '../agent/runs.ts';
+import type { Limits } from '../limits.ts';
 import type { Logger } from '../platform/logger.ts';
 import type { RunMetrics } from '../platform/metrics.ts';
 import { ProblemError } from '../platform/problem.ts';
@@ -31,17 +19,15 @@ import { idempotencyOf } from './idempotency.ts';
 import { headerRefs, problemResponses } from './openapi.ts';
 import { type AppEnv, createRouter } from './router.ts';
 
-export interface AgentLimits extends RunLimits {
-  runTimeoutMs: number;
-}
-
 interface AgentRoutesOptions {
   agent: Assistant;
   runs: Runs;
   budget: Budget;
   logger: Logger;
   metrics: RunMetrics;
-  limits: AgentLimits;
+  limits: Limits;
+  /** Mastra model IDs, for the token metrics. */
+  models: { agent: string; guardrail: string };
   /** Whether trace spans may hold prompts, replies, and tool data. */
   recordContent: boolean;
   requireAuth: MiddlewareHandler<AppEnv>;
@@ -93,18 +79,16 @@ const threadPageSchema = z
   })
   .openapi('ThreadList');
 
-const usageSchema = z.object({
-  inputTokens: z.number().int(),
-  outputTokens: z.number().int(),
-  cacheReadInputTokens: z.number().int(),
-  cacheWriteInputTokens: z.number().int(),
-});
-
-const runUsageSchema = usageSchema
-  .extend({ agent: usageSchema, guardrail: usageSchema })
+const usageSchema = z
+  .object({
+    inputTokens: z.number().int(),
+    outputTokens: z.number().int(),
+    cacheReadInputTokens: z.number().int(),
+    cacheWriteInputTokens: z.number().int(),
+  })
   .openapi('Usage');
 
-const dailyUsageSchema = runUsageSchema
+const dailyUsageSchema = usageSchema
   .extend({
     dailyBudget: z.number().int(),
     reserved: z.number().int().openapi({ description: 'Tokens held by runs still streaming' }),
@@ -216,6 +200,7 @@ export function createAgentRoutes({
   logger,
   metrics,
   limits,
+  models,
   recordContent,
   requireAuth,
   agentRateLimit,
@@ -273,19 +258,18 @@ export function createAgentRoutes({
     const requestId = c.get('requestId');
     const runId = toPublicId('run', run.id);
     const startedAt = performance.now();
-    const spent = noUsage();
-    const save = async (role: UsageRole, usage: Usage) => {
-      metrics.tokens(role, usage.inputTokens, usage.outputTokens);
-      await budget.spend(run.id, user.userId, role, usage);
+    const spent = emptyUsage();
+    const guardrailSpent = emptyUsage();
+    const save = async (model: string, usage: Usage) => {
+      addUsage(spent, usage);
+      metrics.tokens(model, usage.inputTokens, usage.outputTokens);
+      await budget.spend(run.id, user.userId, usage);
     };
-    const recordAgent = async (usage: Usage) => {
-      addUsage(spent.agent, usage);
-      await save('agent', usage);
-    };
+    const recordStep = (usage: Usage) => save(models.agent, usage);
     let guardrailFailed = false;
     // Saved once the run ends, so a database error can't fail the check.
     const guardrailMonitor: GuardrailMonitor = {
-      record: (usage) => addUsage(spent.guardrail, usage),
+      record: (usage) => addUsage(guardrailSpent, usage),
       failed: () => {
         guardrailFailed = true;
       },
@@ -305,7 +289,7 @@ export function createAgentRoutes({
       const last = steps.at(-1)?.usage;
       const nextStep =
         (last?.inputTokens ?? 0) + (last?.outputTokens ?? 0) + limits.maxOutputTokens;
-      tokenLimitReached = agentTokens + tokensOf(spent.guardrail) + nextStep > run.reservedTokens;
+      tokenLimitReached = agentTokens + tokensOf(guardrailSpent) + nextStep > run.reservedTokens;
       return tokenLimitReached;
     };
     // A run that stops before any tool could act frees its Idempotency-Key, so a retry runs.
@@ -330,7 +314,7 @@ export function createAgentRoutes({
         try {
           await send('run', { runId, threadId: run.threadId });
           const output = await start(signal, {
-            onStepFinish: stepUsage(recordAgent, { resumed }),
+            onStepFinish: stepUsage(recordStep, { resumed }),
             guardrailMonitor,
             stopWhen,
           });
@@ -339,7 +323,7 @@ export function createAgentRoutes({
               if (event === 'tool-call') toolCalled = true;
               return send(event, data);
             },
-            record: recordAgent,
+            record: recordStep,
             onToolError: (err) => logger.error({ err, requestId, runId }, 'Tool failed'),
           });
         } catch (error) {
@@ -347,7 +331,7 @@ export function createAgentRoutes({
         } finally {
           clearInterval(heartbeat);
         }
-        await save('guardrail', spent.guardrail);
+        await save(models.guardrail, guardrailSpent);
 
         let outcome = outcomeOf(result, { tokenLimitReached });
         if (outcome.status === 'blocked' && guardrailFailed) {
@@ -366,9 +350,8 @@ export function createAgentRoutes({
           };
         }
         if (guardrailFailed) {
-          const action = outcome.reason === 'guardrail_unavailable' ? 'block' : 'allow';
           logger.warn(
-            { event: 'guardrail.failed', action, requestId, runId },
+            { event: 'guardrail.failed', requestId, runId },
             'The prompt injection check failed',
           );
         }
@@ -398,7 +381,7 @@ export function createAgentRoutes({
           runId,
           status: outcome.status,
           reason: outcome.reason,
-          usage: summarize(spent),
+          usage: spent,
         });
       },
       async (error, stream) => {
@@ -427,7 +410,7 @@ export function createAgentRoutes({
         runId,
         status: run.status,
         reason: run.stopReason,
-        usage: summarize(noUsage()),
+        usage: emptyUsage(),
       });
     });
   }
@@ -673,7 +656,7 @@ export function createAgentRoutes({
       }),
       async (c) => {
         const userId = c.get('user').userId;
-        const used = summarize(await budget.used(userId));
+        const used = await budget.used(userId);
         const reserved = await budget.reserved(userId);
         return c.json(
           {

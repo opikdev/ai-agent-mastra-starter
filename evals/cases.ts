@@ -1,11 +1,11 @@
 import { checks } from '@mastra/evals/checks';
-import type { FakeNote } from '../test/fake-notes-api.ts';
+import type { Note } from '../src/notes/store.ts';
 
 type Gate = ReturnType<(typeof checks)[keyof typeof checks]>;
 
 export interface EvalCase {
   name: string;
-  notes: Array<Pick<FakeNote, 'title' | 'body'>>;
+  notes: Array<Pick<Note, 'title' | 'body'>>;
   input: string;
   /** Every gate must pass. Mastra keys results by check type, so use each type once per case. */
   gates: Gate[];

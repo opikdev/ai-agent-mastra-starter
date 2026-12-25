@@ -61,6 +61,22 @@ export interface PendingApproval {
   args: unknown;
 }
 
+/** The sample agent's data. Replace it with your own tables, or with calls to your own API. */
+export const notes = pgTable(
+  'notes',
+  {
+    id,
+    userId: text('user_id').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    primaryKey({ name: 'pk_notes', columns: [table.id] }),
+    index('idx_notes_user').on(table.userId, table.id),
+  ],
+);
+
 /** One agent run per row. A thread has at most one open run, so replies never interleave. */
 export const runs = pgTable(
   'runs',
@@ -73,7 +89,7 @@ export const runs = pgTable(
     pending: jsonb('pending').$type<PendingApproval>(),
     /** Tokens held against the user's budget while the run streams. Zero once it settles. */
     reservedTokens: bigint('reserved_tokens', { mode: 'number' }).notNull().default(0),
-    /** Tokens the run spent across all its segments, which AGENT_RUN_TOKEN_LIMIT caps. */
+    /** Tokens the run spent across all its segments, which `runTokens` in limits.ts caps. */
     spentTokens: bigint('spent_tokens', { mode: 'number' }).notNull().default(0),
     ...timestamps,
   },
@@ -92,15 +108,15 @@ export const runs = pgTable(
     uniqueIndex('uq_runs_open_thread')
       .on(table.threadId)
       .where(sql`status in ('running', 'awaiting_approval')`),
-    // Serves the per-user count of streaming runs and the sum of their reservations.
+    // Serves the sum of what a user's streaming runs hold.
     index('idx_runs_running_user').on(table.userId).where(sql`status = 'running'`),
   ],
 );
 
 /**
- * Tokens each user spent per UTC day, checked against DAILY_TOKEN_BUDGET. The input and output
- * totals count every model call. Input includes the cache columns, which say how much of it was
- * read from or written to the prompt cache. The guardrail columns hold the guardrail's share.
+ * Tokens each user spent per UTC day, checked against DAILY_TOKEN_BUDGET. They count every model
+ * call, the guardrail's too. Input includes the cache columns, which say how much of it was read
+ * from or written to the prompt cache.
  */
 export const tokenUsage = pgTable(
   'token_usage',
@@ -109,22 +125,10 @@ export const tokenUsage = pgTable(
     day: date('day').notNull(),
     inputTokens: bigint('input_tokens', { mode: 'number' }).notNull().default(0),
     outputTokens: bigint('output_tokens', { mode: 'number' }).notNull().default(0),
-    guardrailInputTokens: bigint('guardrail_input_tokens', { mode: 'number' }).notNull().default(0),
-    guardrailOutputTokens: bigint('guardrail_output_tokens', { mode: 'number' })
-      .notNull()
-      .default(0),
     cacheReadInputTokens: bigint('cache_read_input_tokens', { mode: 'number' })
       .notNull()
       .default(0),
     cacheWriteInputTokens: bigint('cache_write_input_tokens', { mode: 'number' })
-      .notNull()
-      .default(0),
-    guardrailCacheReadInputTokens: bigint('guardrail_cache_read_input_tokens', { mode: 'number' })
-      .notNull()
-      .default(0),
-    guardrailCacheWriteInputTokens: bigint('guardrail_cache_write_input_tokens', {
-      mode: 'number',
-    })
       .notNull()
       .default(0),
     ...timestamps,

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { project } from '../../src/platform/project.ts';
 import { startStack, type TestStack } from '../helpers.ts';
 
 const received: Array<{ path: string; body: string }> = [];
@@ -35,7 +36,7 @@ describe('tracing', () => {
     const traces = received.filter((request) => request.path === '/v1/traces');
     expect(traces.length).toBeGreaterThan(0);
     const exported = traces.map((request) => request.body).join('\n');
-    expect(exported).toContain('ai-agent-mastra-starter');
+    expect(exported).toContain(project.name);
     expect(exported).toContain('notes-assistant');
     expect(exported).toContain('listNotes');
     expect(exported).not.toContain(user.token);

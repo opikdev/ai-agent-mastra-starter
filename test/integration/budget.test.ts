@@ -17,7 +17,7 @@ function send(user: TestUser, threadId: string, content: string) {
 describe('the daily budget', () => {
   let stack: TestStack;
   beforeAll(async () => {
-    stack = await startStack({ DAILY_TOKEN_BUDGET: '500', AGENT_RUN_TOKEN_LIMIT: '200' });
+    stack = await startStack({ DAILY_TOKEN_BUDGET: '500' }, { runTokens: 200 });
   });
   afterAll(() => stack.close());
 
@@ -72,13 +72,10 @@ describe('the daily budget', () => {
 describe('parallel runs', () => {
   let stack: TestStack;
   beforeAll(async () => {
-    stack = await startStack({
-      DAILY_TOKEN_BUDGET: '1200',
-      AGENT_RUN_TOKEN_LIMIT: '400',
-      AGENT_MAX_OUTPUT_TOKENS: '100',
-      AGENT_MAX_CONCURRENT_RUNS: '20',
-      AGENT_RATE_LIMIT_PER_MINUTE: '100',
-    });
+    stack = await startStack(
+      { DAILY_TOKEN_BUDGET: '1200' },
+      { runTokens: 400, maxOutputTokens: 100, agentRequestsPerMinute: 100 },
+    );
   });
   afterAll(() => stack.close());
 
@@ -117,7 +114,7 @@ describe('parallel runs', () => {
 describe('the token limit of a run', () => {
   let stack: TestStack;
   beforeAll(async () => {
-    stack = await startStack({ AGENT_RUN_TOKEN_LIMIT: '300', AGENT_MAX_OUTPUT_TOKENS: '100' });
+    stack = await startStack({}, { runTokens: 300, maxOutputTokens: 100 });
   });
   afterAll(() => stack.close());
 
@@ -142,21 +139,18 @@ describe('the token limit of a run', () => {
 describe('the token limit of a run with approvals', () => {
   let stack: TestStack;
   beforeAll(async () => {
-    stack = await startStack({
-      DAILY_TOKEN_BUDGET: '400',
-      AGENT_RUN_TOKEN_LIMIT: '300',
-      AGENT_MAX_OUTPUT_TOKENS: '50',
-    });
+    stack = await startStack(
+      { DAILY_TOKEN_BUDGET: '400' },
+      { runTokens: 300, maxOutputTokens: 50 },
+    );
   });
   afterAll(() => stack.close());
 
   it('caps the whole run, and resumes it with only what it has left', async () => {
     const user = stack.signUp();
-    stack.notesApi.notes.set(user.id, [
-      { id: 'note_1', title: 'Old', body: 'x', version: 1, createdAt: 'x', updatedAt: 'x' },
-    ]);
+    const note = await user.addNote('Old');
     const thread = await user.createThread();
-    stack.reply({ tool: { name: 'deleteNote', input: { id: 'note_1' } } });
+    stack.reply({ tool: { name: 'deleteNote', input: { id: note.id } } });
     const [approval] = eventsOf(await user.say(thread.id, 'Delete Old'), 'approval-required');
 
     const before = stack.anthropic.requests.length;
@@ -208,21 +202,20 @@ describe('a step that settles while a run reserves', () => {
   it('never admits a run past the budget, wherever the step lands', async () => {
     const budget = createBudget(stack.db, {
       dailyTokens: 1000,
-      runTokenLimit: 400,
-      maxConcurrentRuns: 5,
-      staleAfterMs: 600_000,
+      runTokens: 400,
+      staleRunMs: 600_000,
     });
     let settled = 0;
-    for (let nth = 1; nth <= 6; nth += 1) {
+    for (let nth = 1; nth <= 5; nth += 1) {
       const user = stack.signUp();
       const [streaming] = await stack.db
         .insert(runs)
         .values({ userId: user.id, threadId: `thr_${randomUUID()}`, reservedTokens: 400 })
         .returning();
-      await budget.spend(randomUUID(), user.id, 'agent', { ...emptyUsage(), inputTokens: 300 });
+      await budget.spend(randomUUID(), user.id, { ...emptyUsage(), inputTokens: 300 });
       const settle = async () => {
         settled += 1;
-        await budget.spend(streaming?.id as string, user.id, 'agent', {
+        await budget.spend(streaming?.id as string, user.id, {
           ...emptyUsage(),
           inputTokens: 300,
         });
@@ -232,32 +225,6 @@ describe('a step that settles while a run reserves', () => {
       );
       await expect(attempt).rejects.toBeInstanceOf(ProblemError);
     }
-    expect(settled).toBeGreaterThanOrEqual(4);
-  });
-});
-
-describe('concurrent runs per user', () => {
-  let stack: TestStack;
-  beforeAll(async () => {
-    stack = await startStack({ AGENT_MAX_CONCURRENT_RUNS: '2' });
-  });
-  afterAll(() => stack.close());
-
-  it('refuses a run past the limit with 429 and Retry-After', async () => {
-    const user = stack.signUp();
-    const threads = await Promise.all([1, 2, 3].map(() => user.createThread()));
-    stack.anthropic.delayMs = 300;
-    try {
-      const first = await Promise.all(threads.slice(0, 2).map((t) => send(user, t.id, 'hi')));
-      const third = await send(user, threads[2]?.id as string, 'hi');
-      expect(third.status).toBe(429);
-      expect((await json(third)).type).toBe('urn:problem:too-many-runs');
-      expect(third.headers.get('retry-after')).toBe('5');
-      await Promise.all(first.map((response) => readSse(response)));
-    } finally {
-      stack.anthropic.delayMs = 0;
-    }
-    const again = await user.say(threads[2]?.id as string, 'hi');
-    expect(eventsOf(again, 'done')[0].status).toBe('completed');
+    expect(settled).toBeGreaterThanOrEqual(3);
   });
 });

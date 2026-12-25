@@ -3,9 +3,9 @@ import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { requestId } from 'hono/request-id';
 import { secureHeaders } from 'hono/secure-headers';
-import { createBudget } from './agent/budget.ts';
+import type { Budget } from './agent/budget.ts';
 import type { Assistant } from './agent/mastra.ts';
-import { createRuns } from './agent/runs.ts';
+import type { Runs } from './agent/runs.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db/client.ts';
 import { createAgentRoutes } from './http/agent-routes.ts';
@@ -16,6 +16,8 @@ import { createHealthRoutes } from './http/health.ts';
 import { describeApi } from './http/openapi.ts';
 import { rateLimit } from './http/rate-limit.ts';
 import { createRouter } from './http/router.ts';
+import type { Limits } from './limits.ts';
+import { createNotes } from './notes/store.ts';
 import type { Logger } from './platform/logger.ts';
 import { createRunMetrics } from './platform/metrics.ts';
 import { ProblemError } from './platform/problem.ts';
@@ -25,8 +27,6 @@ import type { Readiness } from './platform/shutdown.ts';
 const maxBodyBytes = 64 * 1024;
 const healthPaths = new Set(['/healthz', '/readyz']);
 const apiContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'";
-/** How long after its timeout a run's row counts as abandoned by a dead process. */
-const staleMarginMs = 30_000;
 
 /** Every response header a browser client may need to read. */
 const exposedHeaders = [
@@ -40,9 +40,12 @@ const exposedHeaders = [
 
 export interface AppDependencies {
   config: Config;
+  limits: Limits;
   db: Db;
   logger: Logger;
   agent: Assistant;
+  budget: Budget;
+  runs: Runs;
   fetch?: typeof fetch;
   shutdownSignal?: AbortSignal;
   readiness?: Readiness;
@@ -50,9 +53,12 @@ export interface AppDependencies {
 
 export function createApp({
   config,
+  limits,
   db,
   logger,
   agent,
+  budget,
+  runs,
   fetch: fetcher,
   shutdownSignal = new AbortController().signal,
   readiness = { draining: false },
@@ -106,36 +112,28 @@ export function createApp({
   );
   app.use(
     '/v1/*',
-    rateLimit({ db, name: 'global', limit: config.RATE_LIMIT_PER_MINUTE, trustedProxyHops }),
+    rateLimit({ db, name: 'global', limit: limits.requestsPerMinute, trustedProxyHops }),
   );
 
-  const budget = createBudget(db, {
-    dailyTokens: config.DAILY_TOKEN_BUDGET,
-    runTokenLimit: config.AGENT_RUN_TOKEN_LIMIT,
-    maxConcurrentRuns: config.AGENT_MAX_CONCURRENT_RUNS,
-    staleAfterMs: config.AGENT_RUN_TIMEOUT_MS + staleMarginMs,
-  });
   const agentRoutes = createAgentRoutes({
     agent,
-    runs: createRuns(db, budget, config.AGENT_RUN_TIMEOUT_MS + staleMarginMs),
+    runs,
     budget,
     logger,
-    metrics: createRunMetrics(config.AGENT_MODEL),
-    limits: {
-      maxSteps: config.AGENT_MAX_STEPS,
-      maxOutputTokens: config.AGENT_MAX_OUTPUT_TOKENS,
-      runTimeoutMs: config.AGENT_RUN_TIMEOUT_MS,
-    },
+    metrics: createRunMetrics(),
+    limits,
+    models: { agent: config.AGENT_MODEL, guardrail: config.GUARDRAIL_MODEL },
     recordContent: config.OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT,
     requireAuth: createRequireAuth({
-      notesApiUrl: config.NOTES_API_URL,
-      timeoutMs: config.NOTES_API_TIMEOUT_MS,
+      authUrl: config.AUTH_URL,
+      devToken: config.DEV_TOKEN,
+      notesOf: (userId) => createNotes(db, userId),
       ...(fetcher ? { fetch: fetcher } : {}),
     }),
     agentRateLimit: rateLimit({
       db,
       name: 'agent',
-      limit: config.AGENT_RATE_LIMIT_PER_MINUTE,
+      limit: limits.agentRequestsPerMinute,
       perUser: true,
       trustedProxyHops,
     }),

@@ -107,7 +107,7 @@ async function saveKey(tx: Transaction, userId: string, idempotency: Idempotency
     });
 }
 
-export function createRuns(db: Db, budget: Budget, staleAfterMs: number) {
+export function createRuns(db: Db, budget: Budget) {
   /** A run still marked running after the timeout belongs to a process that died. */
   async function expireStale(executor: Db | Transaction, threadId: string) {
     await executor
@@ -117,7 +117,7 @@ export function createRuns(db: Db, budget: Budget, staleAfterMs: number) {
         and(
           eq(runs.threadId, threadId),
           eq(runs.status, 'running'),
-          lt(runs.updatedAt, sql`now() - make_interval(secs => ${staleAfterMs / 1000})`),
+          lt(runs.updatedAt, sql`now() - make_interval(secs => ${budget.staleRunMs / 1000})`),
         ),
       );
   }
@@ -143,7 +143,7 @@ export function createRuns(db: Db, budget: Budget, staleAfterMs: number) {
             );
           }
           if (current) throw busy(threadId);
-          const reservedTokens = await budget.reserve(tx, userId, budget.runTokenLimit);
+          const reservedTokens = await budget.reserve(tx, userId, budget.runTokens);
           const [run] = await tx
             .insert(runs)
             .values({ userId, threadId, reservedTokens })
@@ -186,7 +186,7 @@ export function createRuns(db: Db, budget: Budget, staleAfterMs: number) {
           )
           .for('update');
         if (!paused?.pending) return undefined;
-        const left = Math.max(0, budget.runTokenLimit - paused.spentTokens);
+        const left = Math.max(0, budget.runTokens - paused.spentTokens);
         let reservedTokens: number;
         try {
           reservedTokens = await budget.reserve(tx, paused.userId, left);

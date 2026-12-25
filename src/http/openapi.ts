@@ -131,7 +131,7 @@ interface Operation {
 function addMiddlewareResponses(path: string, operation: Operation) {
   const isV1 = path.startsWith('/v1/');
   const statuses: ProblemStatus[] = [500];
-  // Auth asks the notes API about each token, so any /v1 call can get its 503.
+  // Auth asks AUTH_URL about each token, so any /v1 call can fail with 503.
   if (isV1) statuses.push(401, 429, 503);
   if (operation.requestBody) statuses.push(413, 415);
 

@@ -5,5 +5,5 @@
 - **Decision**: Generate the document from the routes, and serve `/openapi.json` and `/docs` only when `DOCS_ENABLED=true`, from `swagger-ui-dist` pinned in `package.json`, under a CSP that allows only the agent's own origin. Commit `openapi.json`, and fail the tests when it drifts.
 - **Consequences**:
   - A production deploy publishes nothing about the API unless someone turns the docs on.
-  - `.env.example` and Compose turn the docs on, so the quick start still shows them.
+  - `pnpm dev` and Compose turn the docs on.
   - Swagger UI updates come through Renovate, and the image is bigger.

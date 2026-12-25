@@ -5,6 +5,7 @@ import { OtelExporter } from '@mastra/otel-exporter';
 import { PostgresStore } from '@mastra/pg';
 import type pg from 'pg';
 import type { Config } from '../config.ts';
+import type { Limits } from '../limits.ts';
 import { logRedactions, logSerializers } from '../platform/logger.ts';
 import { agentId, createNotesAssistant } from './notes-assistant.ts';
 
@@ -15,8 +16,6 @@ type AgentConfig = Pick<
   Config,
   | 'AGENT_MODEL'
   | 'GUARDRAIL_MODEL'
-  | 'GUARDRAIL_ON_ERROR'
-  | 'AGENT_MEMORY_MESSAGES'
   | 'LOG_LEVEL'
   | 'OTEL_EXPORTER_OTLP_ENDPOINT'
   | 'OTEL_SERVICE_NAME'
@@ -44,7 +43,11 @@ export function createStore(pool: pg.Pool, init = false) {
   return new PostgresStore({ id: 'mastra', pool, schemaName: mastraSchema, disableInit: !init });
 }
 
-export function createMastra(config: AgentConfig, pool: pg.Pool) {
+export function createMastra(
+  config: AgentConfig,
+  pool: pg.Pool,
+  limits: Pick<Limits, 'memoryMessages'>,
+) {
   // Mastra's debug logs include model text and tool results, so they're never on.
   const level =
     config.LOG_LEVEL === 'warn' || config.LOG_LEVEL === 'error' ? config.LOG_LEVEL : 'info';
@@ -54,8 +57,7 @@ export function createMastra(config: AgentConfig, pool: pg.Pool) {
       [agentId]: createNotesAssistant({
         model: config.AGENT_MODEL,
         guardrailModel: config.GUARDRAIL_MODEL,
-        memoryMessages: config.AGENT_MEMORY_MESSAGES,
-        guardrailOnError: config.GUARDRAIL_ON_ERROR,
+        memoryMessages: limits.memoryMessages,
       }),
     },
     storage: createStore(pool),

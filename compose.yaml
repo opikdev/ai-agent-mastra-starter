@@ -1,3 +1,4 @@
+# Runs the production image on this machine. For development, use pnpm dev.
 name: ai-agent-mastra-starter
 
 services:
@@ -39,13 +40,16 @@ services:
     stop_grace_period: 50s
     environment:
       DATABASE_URL: postgres://agent_app:agent_app_dev_password@db:5432/agent
-      NOTES_API_URL: http://notes-api:3000
+      # Signs in without AUTH_URL. The port is open to this machine only.
+      NODE_ENV: development
+      DEV_TOKEN: ${DEV_TOKEN:-compose-dev-token}
       AGENT_MODEL: ${AGENT_MODEL:-anthropic/claude-sonnet-5-5}
       GUARDRAIL_MODEL: ${GUARDRAIL_MODEL:-anthropic/claude-haiku-5-5}
       DOCS_ENABLED: "true"
       # No value passes the host's variable when it's set, and leaves it unset when it isn't.
       ANTHROPIC_API_KEY:
       ANTHROPIC_BASE_URL:
+      AUTH_URL:
       OTEL_EXPORTER_OTLP_ENDPOINT:
       SHUTDOWN_DRAIN_SECONDS:
       SHUTDOWN_TIMEOUT_SECONDS:
@@ -56,50 +60,6 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      notes-api:
-        condition: service_healthy
-
-  # Optional example backend: api-hono-starter's image, which meets docs/notes-api.md.
-  # To use your own API, set NOTES_API_URL on agent, drop notes-api from its depends_on,
-  # and delete the notes-* services.
-  notes-db:
-    image: postgres:18-alpine
-    environment:
-      POSTGRES_USER: notes_owner
-      POSTGRES_PASSWORD: notes_owner_dev_password
-      POSTGRES_DB: notes
-    volumes:
-      - notes-data:/var/lib/postgresql
-    healthcheck:
-      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U notes_owner -d notes]
-      interval: 2s
-      timeout: 3s
-      retries: 90
-
-  notes-migrate:
-    image: ghcr.io/opikdev/api-hono-starter:0.5.0
-    read_only: true
-    command: [sh, -c, node src/db/migrate.ts && node src/db/seed.ts]
-    environment:
-      MIGRATION_DATABASE_URL: postgres://notes_owner:notes_owner_dev_password@notes-db:5432/notes
-      SEED_DEMO_DATA: "true"
-    depends_on:
-      notes-db:
-        condition: service_healthy
-
-  notes-api:
-    image: ghcr.io/opikdev/api-hono-starter:0.5.0
-    read_only: true
-    # Above the API's default drain plus shutdown timeout, so requests in flight finish first.
-    stop_grace_period: 45s
-    environment:
-      DATABASE_URL: postgres://notes_owner:notes_owner_dev_password@notes-db:5432/notes
-    ports:
-      - 127.0.0.1:${NOTES_API_PORT:-3100}:3000
-    depends_on:
-      notes-migrate:
-        condition: service_completed_successfully
 
 volumes:
   db-data:
-  notes-data:

@@ -1,14 +1,15 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
-import type { NotesClient } from '../notes/client.ts';
+import type { Limits } from '../limits.ts';
+import type { Notes } from '../notes/store.ts';
 import type { Usage } from './budget.ts';
 
-/** What every agent call carries. The HTTP layer builds it from the caller's token. */
+/** What every agent call carries. The HTTP layer builds it for the signed-in user. */
 export const agentContextSchema = z.object({
   userId: z.string().min(1),
-  notes: z.custom<NotesClient>(
+  notes: z.custom<Notes>(
     (value) => typeof value === 'object' && value !== null,
-    'must be the caller’s notes client',
+    'must be the caller’s notes',
   ),
 });
 
@@ -28,10 +29,7 @@ export const guardrailMonitorKey = 'guardrailMonitor';
 
 type RunContext = AgentContext & { [guardrailMonitorKey]?: GuardrailMonitor };
 
-export interface RunLimits {
-  maxSteps: number;
-  maxOutputTokens: number;
-}
+export type RunLimits = Pick<Limits, 'maxSteps' | 'maxOutputTokens'>;
 
 /** Whether spans may hold prompts, replies, and tool data, and which trace a run joins. */
 export interface RunTracing {

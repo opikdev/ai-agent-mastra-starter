@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -27,7 +28,48 @@ export interface FakeAnthropic {
   close(): Promise<void>;
 }
 
-export const fakeSignature = 'fake-signature-0123456789';
+type Block = Record<string, unknown> & { type: string };
+
+function contentOf(message: AnthropicRequest['messages'][number]): Block[] {
+  const { content } = message;
+  return typeof content === 'string' ? [{ type: 'text', text: content }] : (content as Block[]);
+}
+
+/**
+ * Signs reasoning for the conversation before it, as Claude does: the system prompt, the tools,
+ * and every earlier message. Cache markers and earlier reasoning don't count.
+ */
+function signatureFor(body: AnthropicRequest, before: AnthropicRequest['messages']): string {
+  const conversation = before
+    .map((message) => ({
+      role: message.role,
+      content: contentOf(message).filter((block) => block.type !== 'thinking'),
+    }))
+    .filter((message) => message.content.length > 0);
+  const tools = ((body.tools ?? []) as Array<{ name: string }>).map((tool) => tool.name).sort();
+  const signed = JSON.stringify([body.system, tools, conversation], (key, value: unknown) =>
+    key === 'cache_control' ? undefined : value,
+  );
+  return `signed-${createHash('sha256').update(signed).digest('hex')}`;
+}
+
+/** Finds reasoning that's replayed after a conversation other than the one it was signed for. */
+function misplacedThinking(body: AnthropicRequest): string | undefined {
+  for (const [index, message] of body.messages.entries()) {
+    const blocks = contentOf(message);
+    for (const [position, block] of blocks.entries()) {
+      if (block.type !== 'thinking') continue;
+      const before = [
+        ...body.messages.slice(0, index),
+        { role: message.role, content: blocks.slice(0, position) },
+      ];
+      if (block.signature !== signatureFor(body, before)) {
+        return `messages.${index}.content.${position}: Invalid \`signature\` in \`thinking\` block. The block is bound to a different conversation.`;
+      }
+    }
+  }
+  return undefined;
+}
 
 function read(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -43,13 +85,13 @@ function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-function blocks(reply: Exclude<Reply, { status: number }>, id: string) {
+function blocks(reply: Exclude<Reply, { status: number }>, id: string, signature: string) {
   const content: Array<{ start: unknown; deltas: unknown[]; final: unknown }> = [];
   if (reply.thinking) {
     content.push({
       start: { type: 'thinking', thinking: '', signature: '' },
-      deltas: [{ type: 'signature_delta', signature: fakeSignature }],
-      final: { type: 'thinking', thinking: '', signature: fakeSignature },
+      deltas: [{ type: 'signature_delta', signature }],
+      final: { type: 'thinking', thinking: '', signature },
     });
   }
   if ('text' in reply) {
@@ -68,7 +110,10 @@ function blocks(reply: Exclude<Reply, { status: number }>, id: string) {
   return content;
 }
 
-/** A Messages API stand-in. It streams scripted replies, one per agent call, in order. */
+/**
+ * A Messages API stand-in. It streams scripted replies, one per agent call, in order, and
+ * rejects reasoning replayed in a changed conversation, as Claude does.
+ */
 export async function startFakeAnthropic(
   replies: Reply[] = [],
   { host = '127.0.0.1', port = 0 } = {},
@@ -128,7 +173,10 @@ export async function startFakeAnthropic(
     if (fake.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.delayMs));
     // A caller that gave up during the delay must not take the reply scripted for the next one.
     if (res.destroyed) return;
-    const reply = fake.replies.shift() ?? { text: 'OK.' };
+    const misplaced = misplacedThinking(body);
+    const reply = misplaced
+      ? { status: 400, error: misplaced }
+      : (fake.replies.shift() ?? { text: 'OK.' });
     if ('status' in reply) {
       res.writeHead(reply.status, { 'content-type': 'application/json' });
       res.end(
@@ -138,7 +186,7 @@ export async function startFakeAnthropic(
     }
 
     const id = `toolu_${fake.requests.length}`;
-    const content = blocks(reply, id);
+    const content = blocks(reply, id, signatureFor(body, body.messages));
     const stopReason = 'text' in reply ? (reply.stopReason ?? 'end_turn') : 'tool_use';
     const message = { id: `msg_${fake.requests.length}`, type: 'message', role: 'assistant' };
 

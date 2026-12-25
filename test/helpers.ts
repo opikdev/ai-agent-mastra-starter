@@ -1,13 +1,16 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { inject } from 'vitest';
+import { createBudget } from '../src/agent/budget.ts';
 import { type Assistant, createMastra } from '../src/agent/mastra.ts';
-import { createApp } from '../src/app.ts';
+import { createRuns } from '../src/agent/runs.ts';
+import { type AppDependencies, createApp } from '../src/app.ts';
 import { type Config, loadConfig } from '../src/config.ts';
 import { createDb, createPool, type Db } from '../src/db/client.ts';
+import { limits as defaultLimits, type Limits, staleRunMs } from '../src/limits.ts';
+import { createNotes, type Note, type Notes } from '../src/notes/store.ts';
 import { createLogger } from '../src/platform/logger.ts';
 import type { Readiness } from '../src/platform/shutdown.ts';
 import { type FakeAnthropic, type Reply, startFakeAnthropic } from './fake-anthropic.ts';
-import { createFakeNotesApi, type FakeNotesApi } from './fake-notes-api.ts';
 
 // biome-ignore lint/suspicious/noExplicitAny: tests read arbitrary response JSON.
 export type Json = any;
@@ -47,6 +50,9 @@ export interface TestUser {
   id: string;
   token: string;
   request: (path: string, init?: RequestInit & { json?: unknown }) => Promise<TestResponse>;
+  /** The user's own notes, straight from the database. */
+  notes: Notes;
+  addNote: (title: string, body?: string) => Promise<Note>;
   createThread: (title?: string) => Promise<{ id: string }>;
   say: (threadId: string, content: string) => Promise<SseEvent[]>;
   decide: (
@@ -57,10 +63,20 @@ export interface TestUser {
   ) => Promise<SseEvent[]>;
 }
 
+/** Stands in for the endpoint `AUTH_URL` names. It answers with the user a token belongs to. */
+export interface FakeAuth {
+  users: Map<string, Record<string, unknown>>;
+  requests: Request[];
+  /** Status codes for the next requests. 0 drops the connection. */
+  failures: number[];
+}
+
 export interface TestStack {
   anthropic: FakeAnthropic;
-  notesApi: FakeNotesApi;
+  auth: FakeAuth;
   config: Config;
+  /** What this stack's app was built from, to build a second one like it. */
+  dependencies: AppDependencies;
   db: Db;
   agent: Assistant;
   app: ReturnType<typeof createApp>;
@@ -91,26 +107,48 @@ export function fakeAnthropic(): Promise<FakeAnthropic> {
   return shared;
 }
 
-export async function startStack(env: Record<string, string> = {}): Promise<TestStack> {
+function createFakeAuth(): FakeAuth & { fetch: typeof fetch } {
+  const auth: FakeAuth = { users: new Map(), requests: [], failures: [] };
+  return Object.assign(auth, {
+    fetch: (async (input, init) => {
+      const request = new Request(input, init);
+      auth.requests.push(request);
+      const failure = auth.failures.shift();
+      if (failure === 0) throw new TypeError('fetch failed');
+      if (failure) return new Response(null, { status: failure });
+      const user = auth.users.get(request.headers.get('authorization')?.slice(7) ?? '');
+      return user ? Response.json(user) : new Response(null, { status: 401 });
+    }) as typeof fetch,
+  });
+}
+
+export async function startStack(
+  env: Record<string, string> = {},
+  overrides: Partial<Limits> = {},
+): Promise<TestStack> {
+  const limits = { ...defaultLimits, ...overrides };
   const anthropic = await fakeAnthropic();
   anthropic.replies.length = 0;
   anthropic.guardScores.length = 0;
   anthropic.delayMs = 0;
   anthropic.guardDelayMs = 0;
-  const notesApi = createFakeNotesApi();
-  const config = loadConfig({
-    DATABASE_URL: inject('databaseUrl'),
-    NOTES_API_URL: 'http://notes.test',
-    GUARDRAIL_MODEL: 'off',
-    LOG_LEVEL: 'silent',
-    TRUST_PROXY_HOPS: '1',
-    ANTHROPIC_API_KEY: 'test-anthropic-key',
-    ...env,
-  });
+  const auth = createFakeAuth();
+  const config = loadConfig(
+    {
+      DATABASE_URL: inject('databaseUrl'),
+      AUTH_URL: 'http://auth.test/me',
+      GUARDRAIL_MODEL: 'off',
+      LOG_LEVEL: 'silent',
+      TRUST_PROXY_HOPS: '1',
+      ANTHROPIC_API_KEY: 'test-anthropic-key',
+      ...env,
+    },
+    limits,
+  );
   const pool = createPool(
     config.DATABASE_URL,
-    config.DATABASE_STATEMENT_TIMEOUT_MS,
-    config.DATABASE_POOL_MAX,
+    limits.statementTimeoutMs,
+    limits.databaseConnections,
   );
   const db = createDb(pool);
   const logs: string[] = [];
@@ -119,24 +157,34 @@ export async function startStack(env: Record<string, string> = {}): Promise<Test
       logs.push(line);
     },
   });
-  const { mastra, agent } = createMastra(config, pool);
+  const { mastra, agent } = createMastra(config, pool, limits);
   const shutdown = new AbortController();
   const readiness: Readiness = { draining: false };
-  const app = createApp({
+  const budget = createBudget(db, {
+    dailyTokens: config.DAILY_TOKEN_BUDGET,
+    runTokens: limits.runTokens,
+    staleRunMs: staleRunMs(limits),
+  });
+  const dependencies: AppDependencies = {
     readiness,
     config,
+    limits,
     db,
     logger,
     agent,
-    fetch: notesApi.fetch,
+    budget,
+    runs: createRuns(db, budget),
+    fetch: auth.fetch,
     shutdownSignal: shutdown.signal,
-  });
+  };
+  const app = createApp(dependencies);
 
   function signUp(): TestUser {
     const id = `usr_${randomUUID().replaceAll('-', '')}`;
     const token = `token-${randomUUID()}`;
     const ip = uniqueIp();
-    notesApi.addUser(id, token);
+    auth.users.set(token, { id });
+    const notes = createNotes(db, id);
     const request: TestUser['request'] = (path, { json, headers, ...init } = {}) =>
       Promise.resolve(
         app.request(path, {
@@ -154,6 +202,8 @@ export async function startStack(env: Record<string, string> = {}): Promise<Test
       id,
       token,
       request,
+      notes,
+      addNote: (title, body = '') => notes.create({ title, body }),
       createThread: async (title) =>
         (await request('/v1/threads', { method: 'POST', json: title ? { title } : {} })).json(),
       say: async (threadId, content) =>
@@ -172,8 +222,9 @@ export async function startStack(env: Record<string, string> = {}): Promise<Test
 
   return {
     anthropic,
-    notesApi,
+    auth,
     config,
+    dependencies,
     db,
     agent,
     app,
@@ -195,7 +246,7 @@ export function eventsOf(events: SseEvent[], name: string) {
   return events.filter((event) => event.event === name).map((event) => event.data);
 }
 
-/** One model role's usage, as the API reports it. */
+/** A run's or a day's usage, as the API reports it. */
 export function tokens(
   inputTokens: number,
   outputTokens: number,
@@ -203,16 +254,4 @@ export function tokens(
   cacheWriteInputTokens = 0,
 ) {
   return { inputTokens, outputTokens, cacheReadInputTokens, cacheWriteInputTokens };
-}
-
-/** A run's or day's usage: totals across the agent and the guardrail, plus each one's share. */
-export function runUsage(agent = tokens(0, 0), guardrail = tokens(0, 0)) {
-  return {
-    inputTokens: agent.inputTokens + guardrail.inputTokens,
-    outputTokens: agent.outputTokens + guardrail.outputTokens,
-    cacheReadInputTokens: agent.cacheReadInputTokens + guardrail.cacheReadInputTokens,
-    cacheWriteInputTokens: agent.cacheWriteInputTokens + guardrail.cacheWriteInputTokens,
-    agent,
-    guardrail,
-  };
 }

@@ -4,3 +4,4 @@ coverage/
 node_modules
 .mastra/
 evals/results/
+.data

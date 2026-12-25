@@ -1,8 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runs } from '../../src/db/schema.ts';
-import { fakeSignature } from '../fake-anthropic.ts';
-import { eventsOf, readSse, runUsage, startStack, type TestStack, tokens } from '../helpers.ts';
+import { eventsOf, readSse, startStack, type TestStack, tokens } from '../helpers.ts';
 
 let stack: TestStack;
 beforeAll(async () => {
@@ -13,16 +12,7 @@ afterAll(() => stack.close());
 describe('a conversation', () => {
   it('streams a reply that uses a tool, then remembers it on the next turn', async () => {
     const user = stack.signUp();
-    stack.notesApi.notes.set(user.id, [
-      {
-        id: 'note_9',
-        title: 'Groceries',
-        body: 'eggs, milk',
-        version: 1,
-        createdAt: 'x',
-        updatedAt: 'x',
-      },
-    ]);
+    await user.addNote('Groceries', 'eggs, milk');
     const thread = await user.createThread('Shopping');
     stack.reply(
       { tool: { name: 'listNotes', input: { limit: 5 } }, thinking: true },
@@ -42,14 +32,13 @@ describe('a conversation', () => {
     expect(eventsOf(first, 'done')[0]).toMatchObject({
       status: 'completed',
       reason: null,
-      usage: runUsage(tokens(200, 40)),
+      usage: tokens(200, 40),
     });
 
     await user.say(thread.id, 'What does it say?');
     const replay = JSON.stringify(stack.anthropic.requests.at(-1)?.messages);
     expect(replay).toContain('What notes do I have?');
     expect(replay).toContain('You have one note: Groceries.');
-    expect(replay).toContain(fakeSignature);
   });
 
   it('sends the configured model and never sends sampling settings or forced tools', async () => {
@@ -64,17 +53,16 @@ describe('a conversation', () => {
     expect((request?.tool_choice as { type?: string } | undefined)?.type ?? 'auto').toBe('auto');
   });
 
-  it('passes the caller’s own token to the notes API', async () => {
-    const user = stack.signUp();
+  it('creates a note for the caller only', async () => {
+    const [user, other] = [stack.signUp(), stack.signUp()];
     const thread = await user.createThread();
     stack.reply(
       { tool: { name: 'createNote', input: { title: 'Idea', body: 'x' } } },
       { text: 'Saved.' },
     );
     await user.say(thread.id, 'Save an idea');
-    expect(stack.notesApi.notes.get(user.id)?.map((note) => note.title)).toEqual(['Idea']);
-    const create = stack.notesApi.requests.findLast((request) => request.method === 'POST');
-    expect(create?.headers.get('authorization')).toBe(`Bearer ${user.token}`);
+    expect((await user.notes.list({ limit: 5 })).map((note) => note.title)).toEqual(['Idea']);
+    expect(await other.notes.list({ limit: 5 })).toEqual([]);
   });
 
   it('sends a keepalive comment while the model is slow, so proxies keep the stream open', async () => {
@@ -113,7 +101,7 @@ describe('a conversation', () => {
       expect(JSON.stringify(saved.messages)).toContain('No notes yet.');
     }, untilSaved);
 
-    const usage = runUsage(tokens(200, 40));
+    const usage = tokens(200, 40);
     expect(eventsOf(await readSse(response), 'done')[0].usage).toEqual(usage);
     expect(await (await user.request('/v1/usage')).json()).toMatchObject(usage);
   });

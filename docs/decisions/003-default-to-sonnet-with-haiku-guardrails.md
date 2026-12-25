@@ -6,4 +6,4 @@
 - **Consequences**:
   - A message costs one Haiku call more than it would without the guardrail.
   - Claude 5.5 models reject sampling settings, forced tool choice, and prefill, so the code never sends them. A test checks the request.
-  - The guardrail fails open when Haiku is down, so approvals and acting as the caller stay the main defense.
+  - Messages are refused while Haiku is down, as [decision 009](009-fail-closed-when-the-guardrail-fails.md) explains.

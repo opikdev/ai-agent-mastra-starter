@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { cases } from '../../evals/cases.ts';
 import { createNotesAssistant } from '../../src/agent/notes-assistant.ts';
 import { listNotes, notesTools } from '../../src/agent/tools.ts';
-import type { NotesClient } from '../../src/notes/client.ts';
+import type { Notes } from '../../src/notes/store.ts';
 
-function context(notes?: Partial<NotesClient>, abortSignal?: AbortSignal) {
+function context(notes?: Partial<Notes>) {
   const requestContext = new RequestContext();
   requestContext.set('userId', 'usr_1');
   if (notes) requestContext.set('notes', notes);
-  return { requestContext, abortSignal } as never;
+  return { requestContext } as never;
 }
 
 describe('notes tools', () => {
@@ -32,53 +32,40 @@ describe('notes tools', () => {
     }
   });
 
-  it('trims long bodies to a preview when listing', async () => {
+  it('trims long bodies to a preview, and points to the next page only when there is one', async () => {
+    const all = ['3', '2', '1'].map((id) => ({
+      id: `note_${id}`,
+      title: 'Long',
+      body: 'x'.repeat(500),
+      createdAt: 'x',
+      updatedAt: 'y',
+    }));
     const notes = {
-      list: async () => ({
-        data: [
-          { id: 'note_1', title: 'Long', body: 'x'.repeat(500), createdAt: 'x', updatedAt: 'y' },
-        ],
-        meta: { nextCursor: null },
-      }),
+      list: async ({ limit, before }: { limit: number; before?: string | undefined }) => {
+        const from = before ? all.findIndex((note) => note.id === before) + 1 : 0;
+        return all.slice(from, from + limit);
+      },
     };
-    const result = await listNotes.execute?.({ limit: 5 }, context(notes));
-    expect(result).toEqual({
-      notes: [{ id: 'note_1', title: 'Long', preview: 'x'.repeat(200), updatedAt: 'y' }],
+    const preview = (id: string) => ({
+      id: `note_${id}`,
+      title: 'Long',
+      preview: 'x'.repeat(200),
+      updatedAt: 'y',
+    });
+    expect(await listNotes.execute?.({ limit: 2 }, context(notes))).toEqual({
+      notes: [preview('3'), preview('2')],
+      nextCursor: 'note_2',
+    });
+    expect(await listNotes.execute?.({ limit: 2, cursor: 'note_2' }, context(notes))).toEqual({
+      notes: [preview('1')],
       nextCursor: null,
     });
   });
 
-  it.each(Object.entries(notesTools))(
-    'passes the run’s abort signal to the notes API in %s',
-    async (_name, tool) => {
-      const signal = new AbortController().signal;
-      const received: unknown[] = [];
-      const record = async (...args: unknown[]) => {
-        received.push(args.at(-1));
-        return {
-          id: 'note_1',
-          title: 'T',
-          body: '',
-          createdAt: 'x',
-          updatedAt: 'x',
-          data: [],
-          meta: { nextCursor: null },
-        };
-      };
-      const notes = { list: record, get: record, create: record, update: record, remove: record };
-      const input = { id: 'note_1', title: 'T', body: '', limit: 5 };
-      await (tool.execute as (input: unknown, context: unknown) => Promise<unknown>)(
-        input,
-        context(notes as never, signal),
-      );
-      expect(received).toEqual([signal]);
-    },
-  );
-
-  it('refuses to run without the caller’s notes client', async () => {
+  it('refuses to run without the caller’s notes', async () => {
     const result = await listNotes.execute?.({ limit: 5 }, context());
     expect(result).toMatchObject({ error: true });
-    expect(JSON.stringify(result)).toContain('notes client');
+    expect(JSON.stringify(result)).toContain('caller’s notes');
   });
 
   it('stops the agent before any model call when the context is missing', async () => {
@@ -86,9 +73,8 @@ describe('notes tools', () => {
       model: 'anthropic/claude-sonnet-5-5',
       guardrailModel: 'off',
       memoryMessages: 5,
-      guardrailOnError: 'block',
     });
-    await expect(agent.stream('hi')).rejects.toThrow('notes client');
+    await expect(agent.stream('hi')).rejects.toThrow('caller’s notes');
   });
 
   it('lets bugs throw instead of hiding them from the logs', async () => {

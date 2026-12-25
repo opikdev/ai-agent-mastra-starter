@@ -3,15 +3,16 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const sourceRoot = resolve('src');
-const entryPoints = ['index.ts', 'app.ts', 'instrumentation.ts', 'db/migrate.ts'];
+const entryPoints = ['index.ts', 'app.ts', 'instrumentation.ts', 'db/migrate.ts', 'db/seed.ts'];
 
 const allowedAreas: Record<string, string[]> = {
-  'config.ts': [],
+  'config.ts': ['limits.ts', 'platform'],
+  'limits.ts': [],
   platform: ['db'],
   db: [],
-  notes: ['platform'],
-  agent: ['config.ts', 'db', 'notes', 'platform'],
-  http: ['agent', 'config.ts', 'db', 'notes', 'platform'],
+  notes: ['db', 'platform'],
+  agent: ['config.ts', 'db', 'limits.ts', 'notes', 'platform'],
+  http: ['agent', 'config.ts', 'db', 'limits.ts', 'notes', 'platform'],
 };
 
 function sourceFiles(): string[] {

@@ -6,12 +6,12 @@ import { createRuns } from './agent/runs.ts';
 import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import { createDb, createPool } from './db/client.ts';
+import { limits, staleRunMs } from './limits.ts';
 import { deleteExpiredRows } from './platform/cleanup.ts';
 import { createLogger } from './platform/logger.ts';
 import { type Readiness, shutdown } from './platform/shutdown.ts';
 
 const cleanupIntervalMs = 60 * 60 * 1000;
-const staleMarginMs = 30_000;
 /** Time aborted runs get to save their status and send their last events. */
 const settleMs = 5_000;
 const closeMarginMs = 10_000;
@@ -23,43 +23,44 @@ for (const [name, value] of Object.entries(process.env)) {
 
 const config = loadConfig();
 const logger = createLogger(config.LOG_LEVEL);
-const pool = createPool(
-  config.DATABASE_URL,
-  config.DATABASE_STATEMENT_TIMEOUT_MS,
-  config.DATABASE_POOL_MAX,
-);
+const pool = createPool(config.DATABASE_URL, limits.statementTimeoutMs, limits.databaseConnections);
 pool.on('error', (err) => logger.error({ err }, 'Idle database connection failed'));
 const db = createDb(pool);
-const { mastra, agent } = createMastra(config, pool);
+const { mastra, agent } = createMastra(config, pool, limits);
+const budget = createBudget(db, {
+  dailyTokens: config.DAILY_TOKEN_BUDGET,
+  runTokens: limits.runTokens,
+  staleRunMs: staleRunMs(limits),
+});
+const runs = createRuns(db, budget);
 const stopping = new AbortController();
 const readiness: Readiness = { draining: false };
-const app = createApp({ config, db, logger, agent, shutdownSignal: stopping.signal, readiness });
+const app = createApp({
+  config,
+  limits,
+  db,
+  logger,
+  agent,
+  budget,
+  runs,
+  shutdownSignal: stopping.signal,
+  readiness,
+});
 
 const server = serve({ fetch: app.fetch, port: config.PORT }, ({ port }) => {
   logger.info({ port, model: config.AGENT_MODEL }, 'Server listening');
 });
 
-const staleRunMs = config.AGENT_RUN_TIMEOUT_MS + staleMarginMs;
-const runs = createRuns(
-  db,
-  createBudget(db, {
-    dailyTokens: config.DAILY_TOKEN_BUDGET,
-    runTokenLimit: config.AGENT_RUN_TOKEN_LIMIT,
-    maxConcurrentRuns: config.AGENT_MAX_CONCURRENT_RUNS,
-    staleAfterMs: staleRunMs,
-  }),
-  staleRunMs,
-);
+if (config.DEV_TOKEN) logger.warn('DEV_TOKEN is set, so anyone who has it can sign in');
 
 async function cleanUp() {
-  const retention = {
-    runRetentionDays: config.RUN_RETENTION_DAYS,
-    approvalTtlHours: config.APPROVAL_TTL_HOURS,
-    staleRunMs,
-  };
-  const cleaned = await deleteExpiredRows(db, retention);
-  if (cleaned && config.THREAD_RETENTION_DAYS > 0) {
-    const threads = await deleteInactiveThreads(agent, runs, config.THREAD_RETENTION_DAYS);
+  const cleaned = await deleteExpiredRows(db, {
+    runRetentionDays: limits.runRetentionDays,
+    approvalHours: limits.approvalHours,
+    staleRunMs: staleRunMs(limits),
+  });
+  if (cleaned && limits.threadRetentionDays > 0) {
+    const threads = await deleteInactiveThreads(agent, runs, limits.threadRetentionDays);
     if (threads > 0) logger.info({ threads }, 'Deleted inactive threads');
   }
 }

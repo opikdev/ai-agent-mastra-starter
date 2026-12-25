@@ -6,3 +6,4 @@ coverage
 evals
 node_modules
 test
+.data

@@ -5,7 +5,7 @@ import { eventsOf, json, readSse, startStack, type TestStack, tokens } from '../
 
 let stack: TestStack;
 beforeAll(async () => {
-  stack = await startStack({ AGENT_MAX_STEPS: '2' });
+  stack = await startStack({}, { maxSteps: 2 });
 });
 afterAll(() => stack.close());
 
@@ -69,7 +69,7 @@ describe('prompt caching', () => {
     try {
       const events = await user.say(thread.id, 'Hi');
       const cached = tokens(180, 20, 50, 30);
-      expect(eventsOf(events, 'done')[0].usage).toMatchObject({ ...cached, agent: cached });
+      expect(eventsOf(events, 'done')[0].usage).toEqual(cached);
       expect(await (await user.request('/v1/usage')).json()).toMatchObject(cached);
     } finally {
       stack.anthropic.usage = { input: 100, output: 20 };

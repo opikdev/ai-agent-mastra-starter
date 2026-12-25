@@ -1,87 +1,79 @@
-# Go live
+# Deploy
 
-A checklist for running the agent in production. [Operations](operations.md) lists every setting.
+The image is published to `ghcr.io/<owner>/<repo>` for each `v*` tag, once CI passes and Trivy finds no fixable high or critical vulnerability. To try it on your machine, run `docker compose up --build --wait agent`. Compose signs you in with the token `compose-dev-token`.
 
-## Put it behind TLS
+## Settings
 
-- Terminate TLS at a load balancer or reverse proxy, and forward plain HTTP to the agent's `PORT`.
-- Set `TRUST_PROXY_HOPS` to the number of proxies that append to `X-Forwarded-For`, usually `1`. Left at `0`, every client shares the proxy's rate limit. Set too high, clients can pick their own address.
-- The agent sends `Strict-Transport-Security` on every response. Serve it only over HTTPS, because browsers then refuse plain HTTP to that host for 180 days.
-- Set the proxy's read timeout above `AGENT_RUN_TIMEOUT_MS`, and turn off response buffering for `text/event-stream`.
+`src/config.ts` checks these at startup, and names any that are wrong. An empty variable counts as unset. Limits that rarely differ per deploy are in `src/limits.ts`.
 
-## Connect to Postgres over TLS
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | Required | Postgres URL for the app role, `agent_app` |
+| `MIGRATION_DATABASE_URL` | Required for migrations | Postgres URL for the owner role |
+| `AUTH_URL` | Required in production | Says who a token belongs to. See [Connect your sign-in](customize.md#connect-your-sign-in) |
+| `DEV_TOKEN` | None | Signs in without `AUTH_URL`. Refused in production |
+| `ANTHROPIC_API_KEY` | Required for `anthropic/` models | Never logged or sent to tools |
+| `ANTHROPIC_BASE_URL` | Anthropic's API | Sends model calls through a gateway |
+| `AGENT_MODEL` | `anthropic/claude-sonnet-5-5` | Any Mastra model ID |
+| `GUARDRAIL_MODEL` | `anthropic/claude-haiku-5-5` | The prompt injection check. `off` turns it off |
+| `DAILY_TOKEN_BUDGET` | `500000` | Input plus output tokens per user per UTC day |
+| `CORS_ORIGINS` | None | Comma-separated browser origins |
+| `TRUST_PROXY_HOPS` | `0` | Proxies that append to `X-Forwarded-For`. See [TLS and proxies](#tls-and-proxies) |
+| `DOCS_ENABLED` | `false` | Serves `/docs` and `/openapi.json` |
+| `SHUTDOWN_DRAIN_SECONDS` | `5` | How long `/readyz` fails before the server stops accepting connections |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `30` | How long open runs get to finish before they're aborted |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | None | An OTLP over HTTP collector. Turns on traces and metrics |
+| `OTEL_SERVICE_NAME` | The name in `package.json` | Service name on traces and metrics |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Puts messages and tool data in traces |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
+| `NODE_ENV` | `production` in the image | |
+| `PORT` | `3000` | |
 
-Verify the server's certificate, not just encryption:
+## Go live
 
-```sh
-DATABASE_URL='postgres://agent_app:<PASSWORD>@db.example.com:5432/agent?sslmode=verify-full&sslrootcert=/etc/ssl/certs/db-ca.pem'
-```
+1. **Create the app role.** Run `docker/postgres/init.sql` once as the owner, on Postgres 18, then replace the dev password. psql reads the new one from the environment, so it stays out of files and shell history:
 
-Mount your provider's CA bundle at the `sslrootcert` path. Use the same options in `MIGRATION_DATABASE_URL`.
+   ```sh
+   psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+   \getenv password AGENT_APP_PASSWORD
+   ALTER ROLE agent_app PASSWORD :'password';
+   SQL
+   ```
 
-## Size the pool
+2. **Encrypt the database connection.** Add `?sslmode=verify-full&sslrootcert=<CA_FILE>` to both URLs, with your provider's CA bundle mounted.
+3. **Keep secrets in your platform's secret store**, never in the image.
+4. **Migrate before each release.** Run `node src/db/migrate.ts` from the new image as one job. Runners wait for each other, so a second one is harmless.
+5. **Start the image**, and send traffic once `GET /readyz` returns 200. Use `/healthz` for liveness.
+6. **Turn on point-in-time recovery.** Back up the whole database, because threads live in the `mastra` schema.
 
-Keep `DATABASE_POOL_MAX` × replicas, plus the migration job's two connections, below Postgres's `max_connections`, with room for admin sessions. With 10 replicas, a pool of 10, and `max_connections` of 200, you use 102. Mastra shares the pool, so a streaming run holds connections only while it reads or writes.
+Any number of instances can run at once. Keep `databaseConnections` in `src/limits.ts` × instances below Postgres's `max_connections`.
 
-To run more replicas than that, put PgBouncer in front in transaction mode, with two caveats:
+All pending migrations run in one transaction and hold their locks until the end. On a large table, add constraints as `NOT VALID` and validate them in the next release, and create indexes by hand with `CONCURRENTLY` first.
 
-- The agent sets `statement_timeout` as a startup parameter, so add it to PgBouncer's `ignore_startup_parameters` and set the timeout on the role instead: `ALTER ROLE agent_app SET statement_timeout = '5s'`.
-- Point `MIGRATION_DATABASE_URL` straight at Postgres, because the migration lock is a session-level advisory lock.
+## TLS and proxies
 
-## Run migrations once per deploy
+- Put the agent behind a load balancer that terminates TLS. It sends `Strict-Transport-Security` on every response.
+- Set `TRUST_PROXY_HOPS` to the number of proxies in front, usually `1`. At `0`, every client shares the proxy's rate limit. Too high, and clients can fake their address.
+- Set the proxy's read timeout above the run timeout, 120 seconds, and turn off response buffering for `text/event-stream`.
 
-Run the migrations as one job before the new version takes traffic:
+## Shutdown
 
-1. Run `node src/db/migrate.ts` from the new image, with `MIGRATION_DATABASE_URL` set to the owner role.
-2. Roll out the new image with `DATABASE_URL` set to `agent_app`.
-3. Send traffic once `GET /readyz` returns 200.
+On `SIGTERM`, `/readyz` fails for `SHUTDOWN_DRAIN_SECONDS`, so traffic moves away. Open runs then get `SHUTDOWN_TIMEOUT_SECONDS` to finish. The rest are aborted: each frees its tokens and thread, and tells its client to send the message again.
 
-The runner holds a Postgres advisory lock for the whole run, so running it in every replica is also safe: the others wait, then find nothing to apply. Each statement gives up after 5 seconds waiting for a table lock, instead of stalling traffic behind it, so retry the job if a long query was in the way.
+Set the drain to at least your health check's interval × its failure threshold. Set the platform's grace period, such as Kubernetes `terminationGracePeriodSeconds`, above drain + timeout + 15 seconds.
 
-Drizzle applies all pending migrations in one transaction, so every lock a statement takes is held until the last one commits. On small tables that's a moment. On a large table, a new `CHECK` or foreign key scans every row, and `CREATE INDEX` blocks writes, for that whole time. For those, split the change across releases instead:
+## Costs
 
-- Add the constraint with `NOT VALID` in one release, and `VALIDATE CONSTRAINT` in a migration of the next one.
-- Run `CREATE INDEX CONCURRENTLY` by hand before the deploy, since it can't run inside a transaction, and write the migration's index as `CREATE INDEX IF NOT EXISTS`.
+A message costs at least one Sonnet call and one Haiku call. At Claude's list prices, a user who spends the whole default budget costs at most about $5 a day, if it's all Sonnet output. Sonnet 5.5 is $2 per million input tokens and $10 per million output, and Haiku 5.5 is $0.10 and $0.50.
 
-## Keep secrets out of images
+- **Budget:** each run reserves 100,000 tokens before it starts, and gives back what it doesn't use. So parallel messages can't overspend, and a user with less than that left has to wait until 00:00 UTC. Every token counts the same, whichever model spent it, cached or not.
+- **Run limit:** a run stops before a step that could pass its reservation. One very large tool result can still pass it.
+- **Caching:** the instructions and the conversation so far are cached between model calls. Cache reads cost a tenth of the input price or less.
 
-- Read `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `ANTHROPIC_API_KEY` from your platform's secret store, such as Kubernetes Secrets or AWS Secrets Manager. Never bake them into an image or commit them.
-- `docker/postgres/init.sql` creates `agent_app` with a dev password. Run it once as the owner role, then set the real password without editing the file. psql reads it from the environment, so it stays out of files, shell history, and the process list:
+## Traces, metrics, and logs
 
-  ```sh
-  psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-  \getenv password AGENT_APP_PASSWORD
-  ALTER ROLE agent_app PASSWORD :'password';
-  SQL
-  ```
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export over OTLP/HTTP. The other standard `OTEL_*` variables apply too.
 
-- Set the owner role's password in your provider's console, or the same way. Rotate either by changing the role, then the secret, then restarting.
-
-## Drain before shutdown
-
-On `SIGTERM`, the agent fails `/readyz` and keeps serving for `SHUTDOWN_DRAIN_SECONDS`, so the load balancer stops sending new requests. It then stops accepting connections and lets runs in flight finish for up to `SHUTDOWN_TIMEOUT_SECONDS`. Runs still going then are aborted: each is saved as `failed` with reason `shutdown`, frees its reserved tokens, and tells its client, which can send the message again to another instance. Last, it closes Mastra and the pool and flushes telemetry. It exits with code 1 if all of that takes 15 seconds longer than the drain plus the timeout.
-
-| Setting | Set it to |
-|---|---|
-| `SHUTDOWN_DRAIN_SECONDS` | At least the load balancer's health-check interval × its unhealthy threshold. Default `5` |
-| `SHUTDOWN_TIMEOUT_SECONDS` | How long a run may keep going during a deploy. Runs take up to `AGENT_RUN_TIMEOUT_MS`, so raise it toward that to abort fewer. Default `30` |
-| Kubernetes `terminationGracePeriodSeconds`, ECS `stopTimeout`, or Compose `stop_grace_period` | Over drain + timeout + 15, such as `50` |
-| Load balancer deregistration delay, such as the AWS target group's | At least drain + timeout, such as `35` |
-
-Use `/readyz` for readiness and `/healthz` for liveness. `/healthz` stays 200 during a database outage and while draining, so restarts don't make an outage worse.
-
-## Leave the docs off
-
-`DOCS_ENABLED` defaults to `false`, so `/docs` and `/openapi.json` return 404. Turn it on only if you mean to publish the API's contract. The docs page loads nothing from other origins.
-
-## Keep the guardrail closed
-
-`GUARDRAIL_ON_ERROR` defaults to `block`: if the prompt injection check can't run, the message fails with `503` in the stream instead of reaching the agent. Alert on the `guardrail.failed` log event. Set `allow` only if availability matters more to you than the check, as [decision 009](decisions/009-fail-closed-when-the-guardrail-fails.md) explains.
-
-## Send telemetry
-
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` to your collector to export traces and metrics over OTLP/HTTP. Leave `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` off unless your trace store may hold user messages. [Tracing](operations.md#tracing) lists the spans and metrics.
-
-## Back up the database
-
-Turn on your provider's point-in-time recovery. Threads and messages live in the `mastra` schema, so back up the whole database.
+- **Traces:** each request, its queries, and each agent run, model call, and tool call. Messages, replies, and tool data stay out unless you turn them on.
+- **Metrics:** `gen_ai.client.token.usage` by model, `agent.run.duration` by status and reason, HTTP durations, and the connection pool.
+- **Logs:** JSON lines with a request ID, which error responses repeat. They never hold prompts, replies, tool data, or tokens. Alert on `event: "guardrail.failed"`, because messages are refused while the check is down.

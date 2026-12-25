@@ -11,7 +11,6 @@ export const problemCatalog = {
   'idempotency-key-reused': { status: 422, title: 'Idempotency key reused' },
   'rate-limited': { status: 429, title: 'Too many requests' },
   'budget-exceeded': { status: 429, title: 'Daily token budget exceeded' },
-  'too-many-runs': { status: 429, title: 'Too many runs at once' },
   'internal-error': { status: 500, title: 'Internal server error' },
   'service-unavailable': { status: 503, title: 'Service unavailable' },
 } as const;
